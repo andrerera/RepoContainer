@@ -247,8 +247,10 @@ func (v *Validator) probeAssets(ctx context.Context, id, target, basePath string
 	if err != nil {
 		return // gagal memuat ulang halaman: tidak cukup bukti untuk menyatakan aset rusak
 	}
-	if pr.path == "/" && rep.page != "" && rep.page != "/" {
-		pr.path = rep.page // mis. / dialihkan ke /repo/: buka langsung halaman tujuan
+	if pr.path == "/" && basePath != "" && strings.HasPrefix(rep.page, basePath+"/") {
+		// / dialihkan ke base path (mis. /repo/): link Buka aplikasi langsung ke sana. Redirect lain
+		// (mis. ke halaman login) tidak dipakai: browser akan mengikutinya sendiri dari /.
+		pr.path = rep.page
 	}
 	if msg, logs := rep.failure(basePath); msg != "" {
 		pr.assetErr = msg
@@ -280,7 +282,7 @@ func statusNotes(status int) []string {
 func assetNotes(pr probeResult) []string {
 	var out []string
 	if pr.path != "/" && pr.path != "" {
-		out = append(out, "Situs disajikan di "+pr.path+" (base path dari konfigurasi build); link Buka aplikasi langsung membuka path itu.")
+		out = append(out, "Situs disajikan di "+pr.path+" (base path dari konfigurasi build), jadi link Buka aplikasi langsung membuka path itu.")
 	}
 	if pr.assetErr != "" {
 		out = append(out, pr.assetErr)

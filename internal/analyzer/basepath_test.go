@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -72,6 +73,87 @@ func TestBuildBasePath(t *testing.T) {
 		if got := homepageBasePath(in); got != want {
 			t.Errorf("homepage %q → %q, mau %q", in, got, want)
 		}
+	}
+}
+
+func TestParseLaunch(t *testing.T) {
+	cases := map[string]Launch{
+		"exec gunicorn -b :5000 --access-logfile - --error-logfile - microblog:app": {Port: 5000, Module: "microblog:app"},
+		"web: gunicorn --bind=0.0.0.0:$PORT wsgi:application":                      {Module: "wsgi:application"},
+		"uvicorn app.main:app --host 0.0.0.0 --port 8080":                          {Port: 8080, Module: "app.main:app"},
+		"gunicorn -w 4 -b 0.0.0.0:8000 'app:create_app()'":                         {Port: 8000},
+	}
+	for line, want := range cases {
+		l := parseLaunch("boot.sh", line)
+		if l == nil || l.Port != want.Port || l.Module != want.Module {
+			t.Errorf("%q → %+v", line, l)
+		}
+	}
+	if parseLaunch("boot.sh", "flask db upgrade") != nil {
+		t.Error("bukan perintah server")
+	}
+}
+
+// microblog: app factory di microblog.py, server dijalankan boot.sh di port 5000, pin 2023.
+func TestPythonMicroblogFacts(t *testing.T) {
+	files := map[string]bool{"boot.sh": true, "microblog.py": true, "config.py": true, "app/__init__.py": true,
+		"app/models.py": true, "requirements.txt": true}
+	st := &Stack{Runtime: "python", Entrypoint: "app:app", StartCommand: "gunicorn --bind 0.0.0.0:8000 app:app", Port: 8000,
+		Frameworks: []string{"Flask"}}
+	paths := pickCodeFiles(st, files)
+	for _, want := range []string{"boot.sh", "microblog.py", "app/__init__.py"} {
+		if !containsStr(paths, want) {
+			t.Fatalf("%s harus dibaca: %v", want, paths)
+		}
+	}
+	cf := &CodeFacts{}
+	seen := map[string]bool{}
+	extractFacts(cf, "python", "app/__init__.py", "def create_app(config_class=Config):\n    app = Flask(__name__)\n    return app\n", seen)
+	extractFacts(cf, "python", "Procfile", "web: flask db upgrade; flask translate compile; gunicorn microblog:app\n", seen)
+	if cf.Launch == nil || cf.Launch.Port != 0 {
+		t.Fatalf("Procfile launch = %+v", cf.Launch)
+	}
+	extractFacts(cf, "python", "boot.sh", "#!/bin/bash\nflask db upgrade\nexec gunicorn -b :5000 --access-logfile - microblog:app\n", seen)
+	extractFacts(cf, "python", "microblog.py", "from app import create_app, db\napp = create_app()\n", seen)
+	cf.Files = paths
+	if cf.appFile != "microblog.py" || cf.appVar != "app" {
+		t.Fatalf("app = %s %s", cf.appFile, cf.appVar)
+	}
+	applyPythonEntry(st, cf, files)
+	if st.Port != 5000 || st.Entrypoint != "microblog:app" || !strings.HasPrefix(st.StartCommand, "gunicorn -b :5000") {
+		t.Fatalf("stack = %+v", st)
+	}
+
+	// Hanya Procfile (tanpa port): modul diikuti, bind 0.0.0.0 dari tebakan tetap dipakai.
+	st3 := &Stack{Runtime: "python", Entrypoint: "app:app", StartCommand: "gunicorn --bind 0.0.0.0:8000 app:app", Port: 8000}
+	cf.Launch = &Launch{File: "Procfile", Command: "gunicorn microblog:app", Module: "microblog:app"}
+	applyPythonEntry(st3, cf, files)
+	if st3.Entrypoint != "microblog:app" || st3.StartCommand != "gunicorn --bind 0.0.0.0:8000 microblog:app" || st3.Port != 8000 {
+		t.Fatalf("stack3 = %+v", st3)
+	}
+
+	// Tanpa skrip start: modul app (paket tanpa objek app) diganti ke microblog:app.
+	st2 := &Stack{Runtime: "python", Entrypoint: "app:app", StartCommand: "gunicorn --bind 0.0.0.0:8000 app:app", Port: 8000}
+	cf.Launch = nil
+	applyPythonEntry(st2, cf, files)
+	if st2.Entrypoint != "microblog:app" || st2.StartCommand != "gunicorn --bind 0.0.0.0:8000 microblog:app" {
+		t.Fatalf("stack2 = %+v", st2)
+	}
+}
+
+func TestPythonForWheelPins(t *testing.T) {
+	req := DepFile{Kind: "requirements.txt", Excerpt: "Flask==3.0.0\nmultidict==6.0.4\nMarkupSafe==2.1.3\n"}
+	if v, why := pythonForOldPins([]DepFile{req}); v != "3.11" || why != "multidict==6.0.4" {
+		t.Fatalf("v=%s why=%s", v, why)
+	}
+	req.Excerpt = "Flask==3.0.0\nmultidict==6.1.0\ngreenlet==3.0.1\n"
+	if v, _ := pythonForOldPins([]DepFile{req}); v != "" {
+		t.Fatalf("pin baru tidak perlu Python lama: %s", v)
+	}
+	// Pin yang butuh 3.8 tidak boleh "dinaikkan" ke 3.11.
+	req.Excerpt = "Flask==1.0.2\nnumpy==1.21.0\n"
+	if v, _ := pythonForOldPins([]DepFile{req}); v != "3.8" {
+		t.Fatalf("v=%s", v)
 	}
 }
 

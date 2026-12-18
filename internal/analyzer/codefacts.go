@@ -22,9 +22,47 @@ type CodeFacts struct {
 	Hosts    []HostRef `json:"hosts,omitempty"`    // host di URL koneksi yang di-hardcode
 	App      string    `json:"app,omitempty"`      // objek aplikasi web, mis. "app/routes.py: app = Flask(...)"
 	MainRun  *MainRun  `json:"mainRun,omitempty"`  // server dijalankan dari blok if __name__ == "__main__"
+	Launch   *Launch   `json:"launch,omitempty"`   // perintah server di skrip start repo (boot.sh, Procfile, …)
 	Snippets []string  `json:"snippets,omitempty"` // baris kode relevan "file:baris: kode"
 
 	appFile, appVar string
+	appFiles        map[string]bool // semua file yang membuat objek app
+}
+
+// Launch: perintah server yang ditulis penulis repo di skrip start (mis. boot.sh:
+// "exec gunicorn -b :5000 microblog:app"). Port & modulnya lebih tepercaya daripada tebakan.
+type Launch struct {
+	File    string `json:"file"`
+	Command string `json:"command"`
+	Port    int    `json:"port,omitempty"`
+	Module  string `json:"module,omitempty"`
+}
+
+// launchFiles: skrip start yang umum dipakai untuk menjalankan server di container/PaaS.
+var launchFiles = map[string]bool{
+	"boot.sh": true, "start.sh": true, "run.sh": true, "entrypoint.sh": true, "docker-entrypoint.sh": true,
+	"procfile": true, "start": true,
+}
+
+var (
+	launchRe       = regexp.MustCompile(`\b(gunicorn|uvicorn|hypercorn|daphne|waitress-serve)\b.*`)
+	launchPortRe   = regexp.MustCompile(`(?:^|\s)(?:-b|--bind|--port|-p|--listen)(?:\s+|=)(?:[\w.\[\]-]*:)?(\d{2,5})\b`)
+	launchModuleRe = regexp.MustCompile(`(?:^|\s)([A-Za-z_][\w.]*:[A-Za-z_]\w*(?:\(\))?)(?:\s|$)`)
+)
+
+func parseLaunch(file, line string) *Launch {
+	m := launchRe.FindString(line)
+	if m == "" {
+		return nil
+	}
+	l := &Launch{File: file, Command: strings.TrimSpace(m)}
+	if pm := launchPortRe.FindStringSubmatch(m); pm != nil {
+		l.Port, _ = strconv.Atoi(pm[1])
+	}
+	if mm := launchModuleRe.FindStringSubmatch(m); mm != nil {
+		l.Module = mm[1]
+	}
+	return l
 }
 
 // MainRun: file Python yang menjalankan server sendiri (app.run / uvicorn.run) di blok
@@ -72,7 +110,8 @@ var (
 	}
 	// Placeholder env Spring di application.yml/properties: ${DB_URL:default}.
 	springEnvRe = regexp.MustCompile(`\$\{([A-Z_][A-Z0-9_]*)(?::[^}]*)?\}`)
-	pyAppRe      = regexp.MustCompile(`^([A-Za-z_]\w*)\s*=\s*(Flask|FastAPI|Quart|Sanic|Starlette)\(`)
+	// Objek app langsung (Flask(__name__)) atau lewat app factory (app = create_app()).
+	pyAppRe      = regexp.MustCompile(`^([A-Za-z_]\w*)\s*=\s*(Flask|FastAPI|Quart|Sanic|Starlette|create_app|make_app|get_app|build_app)\(`)
 	pyMainRe     = regexp.MustCompile(`^if\s+__name__\s*==\s*['"]__main__['"]\s*:`)
 	pyRunRe      = regexp.MustCompile(`(?:\.run|uvicorn\.run|\.run_server)\(`)
 	pyRunPortRe  = regexp.MustCompile(`port\s*=\s*(\d{2,5})\b`)
@@ -107,6 +146,14 @@ func pickCodeFiles(st *Stack, files map[string]bool) []string {
 	entry := ""
 	if st.Entrypoint != "" {
 		entry = path.Join(st.AppDir, st.Entrypoint)
+		if mod, _, ok := strings.Cut(st.Entrypoint, ":"); ok && st.Runtime == "python" {
+			// "app:app" → app.py atau app/__init__.py: file ini harus dibaca untuk memastikan objek app-nya ada.
+			p := path.Join(st.AppDir, strings.ReplaceAll(mod, ".", "/"))
+			entry = p + ".py"
+			if !files[entry] {
+				entry = path.Join(p, "__init__.py")
+			}
+		}
 	}
 	for p := range files {
 		if !strings.HasPrefix(p, prefix) {
@@ -114,6 +161,10 @@ func pickCodeFiles(st *Stack, files map[string]bool) []string {
 		}
 		rel := strings.TrimPrefix(p, prefix)
 		if strings.Count(rel, "/") > 3 || isTestOrVendor(rel) {
+			continue
+		}
+		if !strings.Contains(rel, "/") && launchFiles[strings.ToLower(rel)] {
+			cands = append(cands, cand{p, 70}) // skrip start di root aplikasi
 			continue
 		}
 		ext := strings.ToLower(path.Ext(p))
@@ -136,6 +187,8 @@ func pickCodeFiles(st *Stack, files map[string]bool) []string {
 		case strings.Contains(base, "database") || base == "db" || strings.Contains(base, "mongo") || strings.Contains(base, "connection") ||
 			strings.Contains(base, "config") || base == "settings" || strings.HasPrefix(base, "application") || base == "env":
 			score = 50
+		case st.Runtime == "python" && !strings.Contains(rel, "/"):
+			score = 45 // modul Python di root (mis. microblog.py berisi app = create_app())
 		default:
 			continue
 		}
@@ -172,6 +225,22 @@ func isTestOrVendor(rel string) bool {
 
 // extractFacts membaca satu file kode dan menambahkan faktanya ke cf.
 func extractFacts(cf *CodeFacts, runtime, file, src string, envSeen map[string]bool) {
+	if launchFiles[strings.ToLower(path.Base(file))] {
+		for i, line := range strings.Split(src, "\n") {
+			t := strings.TrimSpace(line)
+			if strings.HasPrefix(t, "#") {
+				continue
+			}
+			// Skrip yang menyebut port (boot.sh: -b :5000) lebih informatif daripada Procfile ($PORT).
+			if l := parseLaunch(file, t); l != nil && (cf.Launch == nil || cf.Launch.Port == 0 && l.Port > 0) {
+				cf.Launch = l
+				if len(cf.Snippets) < maxCodeSnippets {
+					cf.Snippets = append(cf.Snippets, file+":"+strconv.Itoa(i+1)+": "+t)
+				}
+			}
+		}
+		return
+	}
 	inMain, mainIndent, runFound := false, -1, false
 	var mr *MainRun
 	defer func() {
@@ -196,10 +265,16 @@ func extractFacts(cf *CodeFacts, runtime, file, src string, envSeen map[string]b
 				if mr == nil {
 					mr = &MainRun{File: file}
 				}
-			case ind == 0 && cf.appFile == "" && pyAppRe.MatchString(t):
+			case ind == 0 && pyAppRe.MatchString(t):
 				m := pyAppRe.FindStringSubmatch(t)
-				cf.appFile, cf.appVar = file, m[1]
-				cf.App = file + ": " + t
+				if cf.appFiles == nil {
+					cf.appFiles = map[string]bool{}
+				}
+				cf.appFiles[file] = true
+				if cf.appFile == "" {
+					cf.appFile, cf.appVar = file, m[1]
+					cf.App = file + ": " + t
+				}
 				relevant = true
 			case inMain:
 				relevant = true
@@ -376,11 +451,42 @@ func applyPythonEntry(st *Stack, cf *CodeFacts, files map[string]bool) {
 		p := strings.ReplaceAll(mod, ".", "/")
 		return files[path.Join(st.AppDir, p+".py")] || files[path.Join(st.AppDir, p, "__init__.py")]
 	}
+	if l := cf.Launch; l != nil && (l.Module != "" || l.Port > 0) {
+		// Skrip start buatan penulis repo adalah cara menjalankan yang dimaksud: ikuti port & modulnya.
+		st.Evidence = append(st.Evidence, l.File+" menjalankan server: "+l.Command)
+		if l.Port == 0 {
+			// Tanpa port (Procfile memakai $PORT): gunicorn default listen di 127.0.0.1:8000, tidak
+			// terjangkau dari luar container. Pakai modulnya saja dengan bind 0.0.0.0 di port stack.
+			if strings.HasPrefix(st.StartCommand, "gunicorn") || strings.HasPrefix(st.StartCommand, "uvicorn") {
+				st.StartCommand = strings.Replace(st.StartCommand, st.Entrypoint, l.Module, 1)
+			}
+			st.Entrypoint = l.Module
+			return
+		}
+		if l.Module != "" {
+			st.Entrypoint = l.Module
+		}
+		st.StartCommand = strings.TrimPrefix(l.Command, "exec ")
+		if l.Port > 0 && l.Port != st.Port {
+			st.Port = l.Port
+			st.Evidence = append(st.Evidence, "Port "+strconv.Itoa(l.Port)+" dibaca dari "+l.File)
+		}
+		return
+	}
 	mod, _, isModule := strings.Cut(st.Entrypoint, ":")
+	modFile := func(m string) string {
+		p := path.Join(st.AppDir, strings.ReplaceAll(m, ".", "/"))
+		if files[p+".py"] {
+			return p + ".py"
+		}
+		return path.Join(p, "__init__.py")
+	}
 	entryOK := true
 	switch {
 	case isModule:
-		entryOK = exists(mod)
+		// Modul ada, tetapi jika file itu sudah dibaca dan tidak membuat objek app (mis. paket app/
+		// yang hanya berisi create_app), path modul gunicorn tetap salah.
+		entryOK = exists(mod) && (cf.appFile == "" || cf.appFiles[modFile(mod)] || !containsStr(cf.Files, modFile(mod)))
 	case strings.HasSuffix(st.Entrypoint, ".py"):
 		entryOK = files[path.Join(st.AppDir, st.Entrypoint)]
 	}

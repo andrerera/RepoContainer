@@ -562,8 +562,53 @@ func pythonForOldPins(group []DepFile) (string, string) {
 				best, why = v, m[1]+"=="+m[2]+"."+m[3]
 			}
 		}
+		// Paket berekstensi C yang versi lamanya belum punya wheel untuk Python 3.12: di image slim
+		// (tanpa gcc) pip gagal mengompilasinya. Python 3.11 masih punya wheel untuk semuanya.
+		for _, m := range wheelPinRe.FindAllStringSubmatch(d.Excerpt, -1) {
+			pkg := strings.ToLower(m[1])
+			if min, ok := py312Wheels[pkg]; ok && versionLess(m[2], min) && (best == "" || versionLess("3.11", best)) {
+				best, why = "3.11", m[1]+"=="+m[2]
+			}
+		}
 	}
 	return best, why
+}
+
+var wheelPinRe = regexp.MustCompile(`(?im)^\s*([A-Za-z0-9_.-]+)\s*==\s*([0-9][0-9A-Za-z.]*)`)
+
+// py312Wheels: versi pertama yang menyediakan wheel cp312.
+var py312Wheels = map[string]string{
+	"multidict": "6.0.5", "yarl": "1.9.3", "frozenlist": "1.4.1", "aiohttp": "3.9.0", "greenlet": "3.0.0",
+	"psycopg2-binary": "2.9.9", "numpy": "1.26.0", "pandas": "2.1.1", "uvloop": "0.18.0", "cffi": "1.16.0",
+}
+
+// versionLess membandingkan versi numerik "a.b.c" (akhiran seperti ".post1" diabaikan).
+func versionLess(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < 3; i++ {
+		x, y := 0, 0
+		if i < len(pa) {
+			x = leadingInt(pa[i])
+		}
+		if i < len(pb) {
+			y = leadingInt(pb[i])
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+func leadingInt(s string) int {
+	n := 0
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			break
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n
 }
 
 // goMain mencari paket main: root, cmd/*, atau main.go paling dangkal.

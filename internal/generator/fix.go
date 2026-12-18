@@ -51,6 +51,11 @@ repository source with them. Some builds FAILED. Read the build logs carefully, 
   return index.html for asset URLs.
 - "redirect absolut yang membuang port publik": the server redirects to a URL without the published port.
   For nginx add "absolute_redirect off;" in the server block.
+- pip failing on pinned packages because no wheel exists for the image's Python version ("Failed building
+  wheel", "gcc: not found"/"error: command 'gcc' failed", "No matching distribution found", "requires a
+  different Python") means the pins are older than the runtime. Lower the Python version of ALL stages to
+  one from the pins' era (pins from 2023 → 3.11, 2022 → 3.10) instead of upgrading or patching packages one
+  by one or adding compilers.
 - Hostnames in connection errors (e.g. "getaddrinfo EAI_AGAIN mongo", "could not translate host name \"db\"")
   are what the code connects to. If stack.code.hosts lists that host, it is hard-coded: rename the compose
   service to exactly that host instead of adding more environment variables. Use only the variable names in

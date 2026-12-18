@@ -158,6 +158,9 @@ Requirements:
   * Node server (next start): basePath is handled by the server; nothing to move.
   * If stack.info.basePathEnv is set, the prefix comes from that env var at BUILD time: you may instead set
     it to an empty value in the build stage (ARG/ENV before the build command) and serve at the root.
+- stack.code.launch is the server command from the repository's own start script (boot.sh, Procfile, …):
+  use its port and module (EXPOSE / ports must match launch.port). If you run that script as ENTRYPOINT,
+  the container listens on exactly that port.
 - A Next.js app with output: "export" (stack.staticSite with outputDir "out") cannot run "next start":
   build it and serve out/ with nginx.
 - Runtime version must suit the pinned dependencies. stack.version already accounts for old pins (e.g.

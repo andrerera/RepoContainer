@@ -15,6 +15,15 @@ Sistem berbasis web yang menerima URL repositori publik **GitHub/GitLab**, lalu:
    **fakta dari kode**: port listen, nama env yang dibaca (`process.env.X`, `os.getenv`, `System.getenv`, …),
    dan host yang di-hardcode di URL koneksi (mis. `mongodb://…@mongo:27017` → service compose wajib bernama
    `mongo`). Fakta ini dikirim ke AI sebagai `stack.code` dan diperlakukan sebagai acuan.
+   Untuk Python juga dibaca:
+   - objek aplikasi, termasuk *app factory* seperti `app = create_app()`;
+   - perintah server di skrip start repo (`boot.sh`, `start.sh`, `entrypoint.sh`, `Procfile`, …), misalnya
+     `gunicorn -b :5000 microblog:app` → port 5000, modul `microblog:app`.
+
+   Versi Python diturunkan bila pin di `requirements.txt` terlalu lama:
+   - Flask 1.0 / Jinja2 2.10 / Django 2.x → Python 3.8;
+   - paket berekstensi C tanpa wheel Python 3.12 (`multidict` < 6.0.5, `greenlet` < 3.0, `numpy` < 1.26,
+     `psycopg2-binary` < 2.9.9, …) → Python 3.11.
 5. **Generate dengan AI**: ringkasan analisis (plus draf dari template internal) dikirim ke AI untuk
    menghasilkan `Dockerfile`, `.dockerignore`, `docker-compose.yml`, dan file pendukung lain. AI adalah
    satu-satunya mode generate; nama provider/model tidak ditampilkan ke pengguna.
