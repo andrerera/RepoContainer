@@ -82,7 +82,7 @@ func depKind(p string) (kind, runtime string, ok bool) {
 		return lower, "", true
 	}
 	// Konfigurasi build frontend: menentukan folder output (mis. build.outDir di Vite).
-	if strings.HasPrefix(lower, "vite.config.") || lower == "vue.config.js" {
+	if strings.HasPrefix(lower, "vite.config.") || lower == "vue.config.js" || strings.HasPrefix(lower, "next.config.") {
 		return "build-config", "", true
 	}
 	if strings.HasSuffix(lower, ".csproj") || strings.HasSuffix(lower, ".fsproj") {
@@ -173,6 +173,68 @@ func buildOutDir(content string) string {
 	return out
 }
 
+var (
+	nextBasePathRe = regexp.MustCompile(`(?m)^[^/\n]*\b(?:basePath|assetPrefix)\s*:\s*([^,\n}]+)`)
+	viteBaseRe     = regexp.MustCompile(`(?m)^[^/\n]*\b(?:base|publicPath)\s*:\s*([^,\n}]+)`)
+	nextExportRe   = regexp.MustCompile(`(?m)^[^/\n]*\boutput\s*:\s*["'` + "`" + `]export["'` + "`" + `]`)
+	pathLitRe      = regexp.MustCompile("[\"'`](/[^\"'`\\s]*)[\"'`]")
+	envNameRe      = regexp.MustCompile(`(?:process\.env\.|import\.meta\.env\.)([A-Z_][A-Z0-9_]*)`)
+)
+
+// buildBasePath membaca sub-path tempat situs disajikan (mis. GitHub Pages
+// "/nama-repo"): basePath/assetPrefix di next.config, base di vite.config, publicPath
+// di vue.config. Nilai berupa ekspresi (isProd ? "/repo" : "") diambil literal path
+// pertamanya. env: nama env yang ikut menentukan nilainya. export: Next output "export".
+func buildBasePath(file, content string) (basePath, env string, export bool) {
+	re := viteBaseRe
+	if strings.HasPrefix(strings.ToLower(file), "next.config.") {
+		re = nextBasePathRe
+		export = nextExportRe.MatchString(content)
+	}
+	for _, m := range re.FindAllStringSubmatch(content, -1) {
+		expr := m[1]
+		for _, e := range envNameRe.FindAllStringSubmatch(expr, -1) {
+			// NODE_ENV/MODE hanya memilih mode build (production), bukan nilai path-nya.
+			if env == "" && e[1] != "NODE_ENV" && e[1] != "MODE" && e[1] != "PROD" && e[1] != "DEV" {
+				env = e[1]
+			}
+		}
+		if lit := pathLitRe.FindStringSubmatch(expr); lit != nil {
+			if p := cleanBasePath(lit[1]); p != "" {
+				return p, env, export
+			}
+		}
+	}
+	return "", env, export
+}
+
+// cleanBasePath menormalkan "/repo/" → "/repo"; "/" dan "./" berarti root (kosong).
+func cleanBasePath(p string) string {
+	p = strings.TrimSpace(p)
+	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
+		return ""
+	}
+	p = strings.TrimRight(path.Clean(p), "/")
+	if p == "" || p == "/" {
+		return ""
+	}
+	return p
+}
+
+// homepageBasePath: "homepage" package.json (Create React App) → sub-path situs.
+func homepageBasePath(home string) string {
+	home = strings.TrimSpace(home)
+	if i := strings.Index(home, "://"); i >= 0 {
+		rest := home[i+3:]
+		j := strings.Index(rest, "/")
+		if j < 0 {
+			return ""
+		}
+		home = rest[j:]
+	}
+	return cleanBasePath(home)
+}
+
 // parseDep mengurai isi file dependency sesuai jenisnya.
 func parseDep(d *DepFile, content string) {
 	d.Info = map[string]string{}
@@ -228,6 +290,16 @@ func parseDep(d *DepFile, content string) {
 		if out := buildOutDir(content); out != "" {
 			d.Info["outDir"] = out
 		}
+		bp, env, export := buildBasePath(path.Base(d.Path), content)
+		if bp != "" {
+			d.Info["basePath"] = bp
+		}
+		if env != "" {
+			d.Info["basePathEnv"] = env
+		}
+		if export {
+			d.Info["staticExport"] = "true"
+		}
 	case ".gitmodules":
 		if paths := submodulePaths(content); len(paths) > 0 {
 			d.Info["paths"] = strings.Join(paths, ",")
@@ -245,6 +317,7 @@ func parsePackageJSON(d *DepFile, content string) {
 	var pj struct {
 		Name            string            `json:"name"`
 		Main            string            `json:"main"`
+		Homepage        string            `json:"homepage"`
 		Type            string            `json:"type"`
 		Scripts         map[string]string `json:"scripts"`
 		Dependencies    map[string]string `json:"dependencies"`
@@ -260,6 +333,9 @@ func parsePackageJSON(d *DepFile, content string) {
 	d.Info["name"] = pj.Name
 	if pj.Main != "" {
 		d.Info["main"] = pj.Main
+	}
+	if bp := homepageBasePath(pj.Homepage); bp != "" {
+		d.Info["homepageBasePath"] = bp
 	}
 	if v := pj.Engines["node"]; v != "" {
 		d.Info["engineNode"] = v

@@ -8,6 +8,9 @@ Sistem berbasis web yang menerima URL repositori publik **GitHub/GitLab**, lalu:
    `build.gradle`, `composer.json`, `Gemfile`, `Cargo.toml`, `*.csproj`, `.nvmrc`, `.env.example`, …).
 4. **Menyimpulkan stack**: runtime & versi, framework, package manager, perintah build/start, port,
    folder aplikasi (monorepo), dan layanan pendukung (PostgreSQL, MySQL, MongoDB, Redis).
+   Statistik bahasa dihitung seperti di GitHub: hanya bahasa pemrograman dan markup (HTML/CSS). File data
+   dan konfigurasi (JSON, YAML, TOML, XML, SQL), Markdown, serta lockfile (`package-lock.json`, `yarn.lock`,
+   `go.sum`, …) tidak dihitung.
    Beberapa file kode utama (entrypoint, server/app/index, db/config/settings) juga dibaca untuk mengambil
    **fakta dari kode**: port listen, nama env yang dibaca (`process.env.X`, `os.getenv`, `System.getenv`, …),
    dan host yang di-hardcode di URL koneksi (mis. `mongodb://…@mongo:27017` → service compose wajib bernama
@@ -21,8 +24,8 @@ Sistem berbasis web yang menerima URL repositori publik **GitHub/GitLab**, lalu:
    (maks. 3 percobaan). Log build tampil live di halaman web.
 8. **Uji jalan (smoke test)**: setelah build lolos, aplikasi dijalankan (lewat `docker compose` bila ada,
    lengkap dengan database/Redis-nya), lalu sistem menunggu sampai aplikasi merespons HTTP. Jika aplikasi
-   crash atau membalas 5xx, log aplikasi dikirim ke AI untuk memperbaiki konfigurasinya. Halaman web
-   menampilkan status tiap service, log aplikasi, dan tombol **Buka aplikasi** (membuka tab baru).
+   crash, membalas 5xx, atau CSS/JS/gambar halamannya gagal dimuat (tampilan rusak), log aplikasi dikirim ke
+   AI untuk memperbaiki konfigurasinya. Halaman web menampilkan status tiap service, log aplikasi, dan tombol **Buka aplikasi** (membuka tab baru).
 9. **Dokumentasi otomatis (`DOCKER.md`)**: setiap aplikasi yang lolos build dan terbukti berjalan mendapat
    dokumen panduan yang disusun dari hasil validasi nyata — lihat [Dokumentasi otomatis](#dokumentasi-otomatis).
 
@@ -89,13 +92,24 @@ cache Docker tetap tersimpan (bersihkan dengan `docker builder prune` bila perlu
   sampai `RUN_WAIT`, atau membalas 5xx dianggap gagal selama perbaikan AI masih tersisa: log aplikasi (dan
   isi halaman error / log database yang gagal start) dikirim ke AI. Pada percobaan terakhir, aplikasi yang
   membalas 5xx tetap dibiarkan hidup agar bisa diperiksa.
+- **Cek tampilan (aset)**: jika `/` mengembalikan HTML, RepoContainer mengikuti redirect di host yang sama, lalu
+  mengambil hingga 15 CSS/JS/gambar/ikon yang dirujuk halaman (aset di domain lain/CDN dilewati). Jika ada
+  yang gagal (4xx/5xx), halaman dianggap tampil rusak: daftar URL gagal, beserta awalan path yang sama
+  (mis. `/nama-repo/`), dikirim ke AI untuk diperbaiki. Pada percobaan terakhir aplikasi tetap dibiarkan
+  hidup dengan peringatan "tampilan rusak", dan `DOCKER.md` tidak dibuat.
+- **Base path**: jika situs disajikan di sub-path (mis. `/` dialihkan ke `/nama-repo/`), link **Buka aplikasi**
+  dan alamat di `DOCKER.md` langsung menuju path itu.
 - Database dimulai kosong; migrasi berjalan jika konfigurasi hasil generate menjalankannya (AI diminta
   menjalankan perintah migrasi saat container start).
 - Container, volume, dan jaringan demo dihapus saat tombol **Hentikan**, setelah `RUN_TTL`, atau saat
   RepoContainer start ulang.
 
 Yang juga dideteksi analyzer agar build/run tidak gagal: folder output Vite/Vue di luar folder aplikasi
-(`build.outDir`), port Go dari kode (`r.Run(":3333")`), build context dari compose, git submodule (isinya
+(`build.outDir`); **base path** situs, seperti yang umum untuk GitHub Pages: `basePath`/`assetPrefix` di
+`next.config.*`, `base` di `vite.config.*`, `publicPath` di `vue.config.js`, atau `homepage` di `package.json`
+CRA. AI lalu diminta menaruh hasil build di `/usr/share/nginx/html/<base>/` dan mengalihkan `/` ke sana.
+Next.js dengan `output: "export"` diperlakukan sebagai situs statis (folder `out/` disajikan Nginx), karena
+`next start` tidak bisa dipakai untuk mode itu. Juga dideteksi: port Go dari kode (`r.Run(":3333")`), build context dari compose, git submodule (isinya
 tidak ikut di arsip source), dan versi PHP runtime untuk Composer.
 
 ### Dokumentasi otomatis

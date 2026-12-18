@@ -7,6 +7,7 @@ package validator
 
 import (
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
 	"sort"
@@ -142,7 +143,7 @@ func buildDocs(in docsInput) generator.File {
 		}
 		w("%d. Jalankan:\n   ```bash\n   docker run --rm -p %s:%s%s %s\n   ```\n", step, port, port, envFlag, tag)
 		step++
-		w("%d. Buka http://localhost:%s/\n\n", step, port)
+		w("%d. Buka http://localhost:%s%s\n\n", step, port, runPath(in.Run))
 	}
 
 	// ---- Service ----
@@ -371,11 +372,23 @@ func appURL(svcs []docService, run *RunResult, compose bool) string {
 		if s.Build && (primary == "" || s.Name == primary) && s.Ports != "" {
 			host := strings.SplitN(strings.SplitN(s.Ports, ",", 2)[0], " → ", 2)[0]
 			if host != "acak" {
-				return "http://localhost:" + host + "/"
+				return "http://localhost:" + host + runPath(run)
 			}
 		}
 	}
 	return ""
+}
+
+// runPath: path halaman aplikasi yang terbukti tampil saat uji jalan ("/" atau base path, mis. "/repo/").
+func runPath(run *RunResult) string {
+	if run == nil || run.URL == "" {
+		return "/"
+	}
+	u, err := url.Parse(run.URL)
+	if err != nil || u.Path == "" {
+		return "/"
+	}
+	return u.Path
 }
 
 func portOf(run *RunResult, st analyzer.Stack) string {

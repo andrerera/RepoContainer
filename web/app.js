@@ -349,9 +349,9 @@ function renderRun(r) {
     return;
   }
   currentRun = r;
-  const warn = r.httpStatus >= 500;
+  const warn = r.httpStatus >= 500 || !!r.assetError;
   $("runResult").innerHTML = `<div class="runbox ${warn ? "warn" : "ok"}">
-      <div class="runhead"><span class="dot live"></span><strong>Aplikasi hidup</strong>
+      <div class="runhead"><span class="dot live"></span><strong>${r.assetError ? "Aplikasi hidup, tetapi tampilan rusak" : "Aplikasi hidup"}</strong>
         <span class="muted">merespons <b>HTTP ${r.httpStatus}</b> dalam ${r.seconds.toFixed(1)} dtk · ${how} · <code>${esc(r.dockerfile)}</code> · port ${esc(r.port)}</span></div>
       <div class="row wrap-row">
         ${r.url ? `<a class="btn" href="${esc(r.url)}" target="_blank" rel="noopener">Buka aplikasi ↗</a>
@@ -360,6 +360,7 @@ function renderRun(r) {
       </div>
       ${serviceList(r)}
       ${notes ? `<ul class="runnotes">${notes}</ul>` : ""}
+      ${r.assetError && r.logs ? `<details><summary>Aset yang gagal dimuat</summary><pre>${esc(r.logs)}</pre></details>` : ""}
       <p class="muted small" id="runTtl"></p>
     </div>`;
   $("stopRunBtn").addEventListener("click", () => stopRun(r.container));
@@ -469,7 +470,8 @@ $("validateBtn").addEventListener("click", async () => {
         const runFailed = e.ok && lastRun && !lastRun.ok;
         badge.className = `badge ${e.ok && !runFailed ? "ok" : "fail"}`;
         badge.textContent = e.ok ? (fixed ? `build lolos (percobaan ${e.attempt})` : "build lolos") : "build gagal";
-        if (e.ok && currentRun) badge.textContent += " · aplikasi hidup";
+        if (e.ok && currentRun) badge.textContent += currentRun.assetError ? " · tampilan rusak" : " · aplikasi hidup";
+        if (e.ok && currentRun && currentRun.assetError) badge.className = "badge fail";
         if (runFailed) badge.textContent += " · aplikasi gagal jalan";
         if (e.ok) $("logBox").open = false;
         break;

@@ -165,7 +165,14 @@ func summarizeLanguages(langs map[string]*LangStat, sizeKnown bool) ([]LangStat,
 	var total int64
 	out := make([]LangStat, 0, len(langs))
 	for _, l := range langs {
-		out = append(out, *l)
+		if !nonCodeLangs[l.Name] {
+			out = append(out, *l)
+		}
+	}
+	if len(out) == 0 { // repositori tanpa kode (mis. hanya dokumentasi/konfigurasi): tampilkan semuanya
+		for _, l := range langs {
+			out = append(out, *l)
+		}
 	}
 	weight := func(l LangStat) int64 {
 		if sizeKnown {

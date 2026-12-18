@@ -242,13 +242,17 @@ func (v *Validator) Run(ctx context.Context, gen *generator.Generator, req Reque
 					}
 					run = v.runApp(ctx, src, b, runDF, req.Analysis, emit)
 				}
-				if run.OK && run.HTTPStatus >= 500 && req.AutoFix && attempt < maxAttempts {
-					// Server hidup tetapi error di halaman utama: perlakukan sebagai kegagalan runtime
-					// selama AI masih punya kesempatan memperbaiki (di percobaan terakhir dibiarkan hidup).
+				if run.OK && (run.HTTPStatus >= 500 || run.AssetError != "") && req.AutoFix && attempt < maxAttempts {
+					// Server hidup tetapi halaman utama error / tampil rusak: perlakukan sebagai kegagalan
+					// runtime selama AI masih punya kesempatan memperbaiki (di percobaan terakhir dibiarkan hidup).
 					v.StopRun(run.Container)
 					run.OK, run.Container, run.URL, run.ExpiresAt = false, "", "", 0
 					run.Services = markStopped(run.Services)
-					run.Error = fmt.Sprintf("Aplikasi hidup tetapi halaman / membalas HTTP %d (error server).", run.HTTPStatus)
+					if run.HTTPStatus >= 500 {
+						run.Error = fmt.Sprintf("Aplikasi hidup tetapi halaman / membalas HTTP %d (error server).", run.HTTPStatus)
+					} else {
+						run.Error = run.AssetError
+					}
 				}
 				emit(Event{Type: "run", Attempt: attempt, Run: &run})
 				if ctx.Err() != nil {
@@ -256,6 +260,8 @@ func (v *Validator) Run(ctx context.Context, gen *generator.Generator, req Reque
 				}
 				ran = &run
 				switch {
+				case run.OK && run.AssetError != "":
+					msg += fmt.Sprintf(" Aplikasi merespons HTTP %d, tetapi sebagian aset halaman gagal dimuat (lihat hasil uji jalan).", run.HTTPStatus)
 				case run.OK:
 					msg += fmt.Sprintf(" Aplikasi berjalan dan merespons HTTP %d.", run.HTTPStatus)
 				case req.AutoFix && attempt < maxAttempts:
@@ -268,7 +274,7 @@ func (v *Validator) Run(ctx context.Context, gen *generator.Generator, req Reque
 			}
 			if len(failures) == 0 {
 				// Dokumentasi hanya untuk hasil yang terbukti: build lolos dan (jika diuji) aplikasi hidup.
-				if ran == nil || ran.OK {
+				if ran == nil || (ran.OK && ran.AssetError == "") {
 					var dirs []string
 					for _, b := range builds {
 						dirs = append(dirs, b.Context)

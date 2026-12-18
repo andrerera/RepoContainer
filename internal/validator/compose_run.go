@@ -275,9 +275,13 @@ func (v *Validator) runCompose(ctx context.Context, src string, plan *composePla
 					v.addNetwork(project, network)
 				}
 			}
-			pr := v.probe(ctx, id, sr.Port, network, name, emit)
+			pr := v.probe(ctx, id, sr.Port, network, name, stackFor(a, sr.Dockerfile).Info["basePath"], emit)
 			if pr.hostPort != "" {
-				sr.URL = v.publicURL(pr.hostPort)
+				sr.URL = v.publicURL(pr.hostPort) + strings.TrimPrefix(pr.path, "/")
+			}
+			if sr.Dockerfile == primaryDF {
+				res.AssetError = pr.assetErr
+				res.Notes = append(res.Notes, assetNotes(pr)...)
 			}
 			if pr.err != nil {
 				sr.Error = pr.err.Error()

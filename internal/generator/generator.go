@@ -147,6 +147,19 @@ Requirements:
   must work on a fresh database: in docker-compose.yml run the idempotent migration command before starting
   the server (service "command", or an entrypoint script), and make the app wait for the database
   (depends_on with condition: service_healthy plus a healthcheck on the database service).
+- stack.info.basePath (e.g. "/my-repo", typical for GitHub Pages) means the build writes every asset URL with
+  that prefix (/my-repo/_next/static/…, /my-repo/assets/…). Serving the output at the web root breaks the
+  page: HTML loads but all CSS/JS/images return 404. Keep the prefix working:
+  * static output with nginx: copy the build output into /usr/share/nginx/html<basePath>/ (NOT the root),
+    and in nginx.conf add "absolute_redirect off;" (otherwise nginx redirects to http://host/<basePath>/
+    WITHOUT the published port, which breaks behind docker port mapping) and
+    "location = / { return 302 <basePath>/; }" plus try_files for that prefix
+    (Next export: try_files $uri $uri.html $uri/ =404; SPA: try_files $uri $uri/ <basePath>/index.html).
+  * Node server (next start): basePath is handled by the server; nothing to move.
+  * If stack.info.basePathEnv is set, the prefix comes from that env var at BUILD time: you may instead set
+    it to an empty value in the build stage (ARG/ENV before the build command) and serve at the root.
+- A Next.js app with output: "export" (stack.staticSite with outputDir "out") cannot run "next start":
+  build it and serve out/ with nginx.
 - Runtime version must suit the pinned dependencies. stack.version already accounts for old pins (e.g.
   Flask 1.0 / Jinja2 2.10 / Werkzeug 0.14 / Django 2.x do not work on Python 3.10+): do not "upgrade" it.
 - Healthchecks must only call commands that exist in that exact image tag. The mariadb image ships

@@ -51,8 +51,26 @@ func isIgnored(p string) bool {
 	return false
 }
 
+// nonCodeLangs: jenis "data" dan "prose" menurut GitHub Linguist. Seperti di GitHub,
+// statistik bahasa hanya menghitung bahasa pemrograman dan markup (HTML/CSS); file
+// konfigurasi/data (JSON, YAML, …) dan dokumentasi (Markdown) tidak ikut, kecuali
+// repositori tidak punya kode sama sekali.
+var nonCodeLangs = map[string]bool{
+	"JSON": true, "YAML": true, "TOML": true, "XML": true, "SQL": true, "Markdown": true,
+}
+
+// generatedFiles: file hasil tool (lockfile) yang tidak mencerminkan kode yang ditulis.
+var generatedFiles = map[string]bool{
+	"package-lock.json": true, "npm-shrinkwrap.json": true, "pnpm-lock.yaml": true, "yarn.lock": true,
+	"composer.lock": true, "poetry.lock": true, "pipfile.lock": true, "gemfile.lock": true, "cargo.lock": true,
+	"go.sum": true, "bun.lock": true, "deno.lock": true, "packages.lock.json": true, "uv.lock": true,
+}
+
 func langOf(p string) (langInfo, bool) {
 	lower := strings.ToLower(p)
+	if generatedFiles[path.Base(lower)] {
+		return langInfo{}, false
+	}
 	if strings.HasSuffix(lower, ".blade.php") {
 		return extLang[".blade.php"], true
 	}

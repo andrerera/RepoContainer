@@ -41,6 +41,8 @@ type RunResult struct {
 	Error      string   `json:"error,omitempty"`
 	Logs       string   `json:"logs,omitempty"`
 	Notes      []string `json:"notes,omitempty"`
+	// AssetError: halaman termuat tetapi CSS/JS/gambar yang dirujuknya gagal (tampilan rusak).
+	AssetError string `json:"assetError,omitempty"`
 
 	Mode     string          `json:"mode,omitempty"`     // "container" | "compose"
 	Services []ServiceResult `json:"services,omitempty"` // mode compose: hasil per service yang di-build
@@ -135,7 +137,7 @@ func (v *Validator) runApp(ctx context.Context, src string, b BuildResult, docke
 	res.Container = name
 	v.track(&runInfo{name: name, images: []string{b.image}, started: time.Now()})
 
-	pr := v.probe(ctx, name, port, network, "aplikasi", emit)
+	pr := v.probe(ctx, name, port, network, "aplikasi", st.Info["basePath"], emit)
 	res.Seconds = pr.seconds
 	if pr.err != nil {
 		res.Error, res.Logs = pr.err.Error(), pr.logs
@@ -143,11 +145,12 @@ func (v *Validator) runApp(ctx context.Context, src string, b BuildResult, docke
 		res.Container = ""
 		return res
 	}
-	res.OK, res.HTTPStatus, res.Logs = true, pr.status, pr.logs
+	res.OK, res.HTTPStatus, res.Logs, res.AssetError = true, pr.status, pr.logs, pr.assetErr
 	if pr.hostPort != "" {
-		res.URL = v.publicURL(pr.hostPort)
+		res.URL = v.publicURL(pr.hostPort) + strings.TrimPrefix(pr.path, "/")
 	}
 	res.Notes = append(res.Notes, statusNotes(pr.status)...)
+	res.Notes = append(res.Notes, assetNotes(pr)...)
 	res.ExpiresAt = v.scheduleStop(name)
 	return res
 }
@@ -155,15 +158,18 @@ func (v *Validator) runApp(ctx context.Context, src string, b BuildResult, docke
 type probeResult struct {
 	status   int
 	hostPort string
+	path     string // path halaman yang dibuka "Buka aplikasi" ("/" atau basePath)
 	seconds  float64
 	logs     string
 	err      error
+	assetErr string // halaman termuat tetapi aset CSS/JS/gambar gagal
+	assetLog string
 }
 
 // probe menunggu satu container (id/nama) merespons HTTP di port-nya. Log container
 // di-stream selama menunggu. Saat gagal, log dibaca untuk mencari petunjuk port.
-func (v *Validator) probe(ctx context.Context, id, port, network, label string, emit func(Event)) probeResult {
-	var pr probeResult
+func (v *Validator) probe(ctx context.Context, id, port, network, label, basePath string, emit func(Event)) probeResult {
+	pr := probeResult{path: "/"}
 	pr.hostPort = publishedPort(id, port)
 	target := ""
 	if network != "" {
@@ -215,8 +221,40 @@ func (v *Validator) probe(ctx context.Context, id, port, network, label string, 
 		if body != "" {
 			pr.logs = fmt.Sprintf("Respons HTTP %d di /:\n%s\n\n%s", pr.status, body, pr.logs)
 		}
+	} else {
+		v.probeAssets(ctx, id, target, basePath, &pr, emit)
 	}
 	return pr
+}
+
+// probeAssets memeriksa apakah halaman benar-benar tampil: aset yang dirujuk HTML harus termuat.
+// Jika / membalas 404 tetapi situsnya punya basePath, halaman di basePath yang diperiksa.
+func (v *Validator) probeAssets(ctx context.Context, id, target, basePath string, pr *probeResult, emit func(Event)) {
+	emit(Event{Type: "status", Message: "Memeriksa aset halaman (CSS/JS/gambar)…"})
+	page := target
+	if pr.status == 404 && basePath != "" {
+		alt := strings.TrimSuffix(target, "/") + basePath + "/"
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		st, err := fetchStatus(cctx, &http.Client{Timeout: 5 * time.Second}, alt)
+		cancel()
+		if err == nil && st < 400 {
+			page, pr.status, pr.path = alt, st, basePath+"/"
+		}
+	}
+	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	rep, err := checkAssets(cctx, page)
+	if err != nil {
+		return // gagal memuat ulang halaman: tidak cukup bukti untuk menyatakan aset rusak
+	}
+	if pr.path == "/" && rep.page != "" && rep.page != "/" {
+		pr.path = rep.page // mis. / dialihkan ke /repo/: buka langsung halaman tujuan
+	}
+	if msg, logs := rep.failure(basePath); msg != "" {
+		pr.assetErr = msg
+		pr.assetLog = logs
+		pr.logs = logs + "\n" + tailLines(containerLogs(id, 300), 15)
+	}
 }
 
 func (v *Validator) publicURL(hostPort string) string {
@@ -237,6 +275,17 @@ func statusNotes(status int) []string {
 		return []string{"Server hidup; halaman / memang tidak ada (HTTP 404). Coba buka endpoint lain dari aplikasi ini."}
 	}
 	return nil
+}
+
+func assetNotes(pr probeResult) []string {
+	var out []string
+	if pr.path != "/" && pr.path != "" {
+		out = append(out, "Situs disajikan di "+pr.path+" (base path dari konfigurasi build); link Buka aplikasi langsung membuka path itu.")
+	}
+	if pr.assetErr != "" {
+		out = append(out, pr.assetErr)
+	}
+	return out
 }
 
 func envNote(n int, filled []string) string {

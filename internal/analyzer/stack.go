@@ -356,6 +356,30 @@ func inferNode(st *Stack, main DepFile, hint map[string]DepFile, has func(string
 		fw("Hono") || fw("SvelteKit") || fw("Remix") || fw("Socket.IO")
 	spa := fw("Vite") || fw("Create React App") || fw("Angular") || fw("Vue CLI") || fw("Gatsby") || fw("Astro")
 
+	// Sub-path situs (mis. GitHub Pages "/nama-repo"): semua link aset di HTML berawalan path ini.
+	cfg, hasCfg := hint["build-config"]
+	hasCfg = hasCfg && dirOf(cfg.Path) == st.AppDir
+	if hasCfg && cfg.Info["basePath"] != "" {
+		st.Info["basePath"] = cfg.Info["basePath"]
+		ev := cfg.Path + " menyajikan situs di sub-path " + cfg.Info["basePath"]
+		if e := cfg.Info["basePathEnv"]; e != "" {
+			st.Info["basePathEnv"] = e
+			ev += " (nilainya bergantung pada env " + e + ")"
+		}
+		st.Evidence = append(st.Evidence, ev)
+	} else if bp := main.Info["homepageBasePath"]; bp != "" && fw("Create React App") {
+		st.Info["basePath"] = bp
+		st.Evidence = append(st.Evidence, "\"homepage\" di package.json → situs disajikan di sub-path "+bp)
+	}
+	if fw("Next.js") && hasCfg && cfg.Info["staticExport"] == "true" && st.BuildCommand != "" {
+		// next.config output: "export" → HTML statis di out/; "next start" tidak bisa dipakai.
+		st.StaticSite = true
+		st.OutputDir = "out"
+		setPort(80)
+		st.Evidence = append(st.Evidence, cfg.Path+" memakai output: \"export\" → build statis (folder out/) lalu disajikan Nginx")
+		return
+	}
+
 	switch {
 	case spa && !server && st.BuildCommand != "":
 		st.StaticSite = true

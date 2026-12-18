@@ -44,6 +44,13 @@ repository source with them. Some builds FAILED. Read the build logs carefully, 
   dependency/runtime mismatch shown in the response body, e.g. vendor packages installed for a newer
   language version than the runtime image. Reference secrets as ${VAR} from .env,
   never hardcode real secrets.
+- "Halaman berhasil dimuat, tetapi aset gagal dimuat" lists CSS/JS/image URLs that returned 404. Compare those
+  URLs with where the Dockerfile puts the files: a common prefix such as /my-repo/ (stack.info.basePath) means
+  the files must be served under that prefix (copy the output into /usr/share/nginx/html/my-repo/ and redirect
+  / to /my-repo/), or the build must be made with an empty base path. Do not just add rewrite rules that
+  return index.html for asset URLs.
+- "redirect absolut yang membuang port publik": the server redirects to a URL without the published port.
+  For nginx add "absolute_redirect off;" in the server block.
 - Hostnames in connection errors (e.g. "getaddrinfo EAI_AGAIN mongo", "could not translate host name \"db\"")
   are what the code connects to. If stack.code.hosts lists that host, it is hard-coded: rename the compose
   service to exactly that host instead of adding more environment variables. Use only the variable names in
