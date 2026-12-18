@@ -131,8 +131,10 @@ cache Docker tetap tersimpan (bersihkan dengan `docker builder prune` bila perlu
   dan alamat di `DOCKER.md` langsung menuju path itu.
 - Database dimulai kosong; migrasi berjalan jika konfigurasi hasil generate menjalankannya (AI diminta
   menjalankan perintah migrasi saat container start).
-- Container, volume, dan jaringan demo dihapus saat tombol **Hentikan**, setelah `RUN_TTL`, atau saat
-  RepoContainer start ulang.
+- Container, volume, dan jaringan demo dihapus saat tombol **Hentikan**, saat validasi **dibatalkan**, setelah
+  `RUN_TTL`, atau saat RepoContainer start ulang.
+- Validasi berjalan satu per satu. Permintaan baru menunggu hingga 20 detik agar validasi yang baru dibatalkan
+  sempat membersihkan diri, lalu ditolak dengan pesan "validasi lain sedang berjalan".
 
 Yang juga dideteksi analyzer agar build/run tidak gagal: folder output Vite/Vue di luar folder aplikasi
 (`build.outDir`); **base path** situs, seperti yang umum untuk GitHub Pages: `basePath`/`assetPrefix` di
@@ -281,6 +283,14 @@ Buka http://localhost:8080, lalu:
 3. **Generate dengan AI**: Dockerfile, `.dockerignore`, `docker-compose.yml`, dan file pendukung dibuat oleh AI.
 4. **Validasi build**: centang perbaikan otomatis dan uji jalan, lalu klik **Uji build & jalankan**.
    - Log build tampil live.
+   - Selama validasi berjalan, tombol **Batalkan** menghentikan prosesnya: `docker build`, uji jalan container,
+     atau perbaikan AI. Image, container, network dan volume demo dihapus oleh server.
+   - Agar tidak terpencet tak sengaja, pembatalan selalu lewat dialog konfirmasi:
+     - dialog menampilkan tahap yang sedang berjalan;
+     - fokus awal ada di **Lanjutkan validasi**, dan Esc atau Enter tidak membatalkan;
+     - **Ya, batalkan** baru aktif 0,7 detik setelah dialog muncul;
+     - menutup atau me-refresh tab saat validasi berjalan juga meminta konfirmasi browser.
+   - File hasil perbaikan AI sejauh ini tetap disimpan.
    - Jika berhasil, klik **Buka aplikasi** (tab baru) dan baca `DOCKER.md` yang ditambahkan ke daftar file.
    - **Hentikan** menghapus demo lebih awal.
 5. **Unduh semua (.zip)**, lalu salin isinya ke root repositori Anda.

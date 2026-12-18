@@ -267,6 +267,10 @@ func (s *server) handleValidate(w http.ResponseWriter, r *http.Request) {
 	err := s.val.Run(r.Context(), s.gen, validator.Request{
 		Analysis: req.Analysis, Files: req.Files, AutoFix: req.AutoFix, Run: req.Run,
 	}, emit)
+	if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
+		log.Printf("validasi %s dibatalkan pengguna; build, image dan container demonya sudah dihentikan", req.Analysis.Repo.FullName)
+		return
+	}
 	if err != nil {
 		emit(validator.Event{Type: "error", Message: err.Error()})
 	}

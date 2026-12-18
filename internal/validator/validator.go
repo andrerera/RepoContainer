@@ -142,14 +142,23 @@ type Request struct {
 // ErrBusy dikembalikan jika validasi lain sedang berjalan.
 var ErrBusy = errors.New("validasi lain sedang berjalan, coba lagi sebentar lagi")
 
+// busyWait: berapa lama permintaan baru menunggu slot validasi sebelum ErrBusy.
+var busyWait = 20 * time.Second
+
 // Run menjalankan siklus build → (perbaiki dengan AI → build ulang) sampai berhasil
 // atau percobaan habis. Setiap kemajuan dikirim lewat emit.
 func (v *Validator) Run(ctx context.Context, gen *generator.Generator, req Request, emit func(Event)) error {
+	// Tunggu sebentar: validasi yang baru dibatalkan butuh beberapa detik untuk menghentikan
+	// docker build dan membersihkan image/container sebelum slotnya lepas.
+	wait := time.NewTimer(busyWait)
+	defer wait.Stop()
 	select {
 	case v.busy <- struct{}{}:
 		defer func() { <-v.busy }()
-	default:
+	case <-wait.C:
 		return ErrBusy
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 
 	emit(Event{Type: "status", Message: "Mengunduh source repositori…", Detail: req.Analysis.Repo.FullName + " @ " + req.Analysis.Repo.Branch})
@@ -278,10 +287,14 @@ func (v *Validator) Run(ctx context.Context, gen *generator.Generator, req Reque
 						run.Error = run.AssetError
 					}
 				}
-				emit(Event{Type: "run", Attempt: attempt, Run: &run})
 				if ctx.Err() != nil {
+					// Dibatalkan pengguna: demo yang sudah terlanjur hidup tidak dibiarkan sampai RUN_TTL.
+					if run.Container != "" {
+						v.StopRun(run.Container)
+					}
 					return ctx.Err()
 				}
+				emit(Event{Type: "run", Attempt: attempt, Run: &run})
 				ran = &run
 				switch {
 				case run.OK && run.AssetError != "":
@@ -335,6 +348,9 @@ func (v *Validator) Run(ctx context.Context, gen *generator.Generator, req Reque
 				Detail:  fmt.Sprintf("%d Dockerfile gagal; percobaan berikutnya: %d/%d", len(failures), attempt+1, maxAttempts)})
 		}
 		fixed, err := gen.Fix(ctx, req.Analysis, req.Options, files, failures)
+		if ctx.Err() != nil {
+			return ctx.Err() // dibatalkan pengguna, bukan kegagalan AI
+		}
 		if err != nil {
 			emit(Event{Type: "done", OK: false, Attempt: attempt, Message: "Perbaikan otomatis gagal: " + err.Error()})
 			return nil

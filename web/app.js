@@ -417,8 +417,38 @@ function addBuild(attempt, b) {
   $("buildList").appendChild(li);
 }
 
+// Validasi yang sedang berjalan: AbortController untuk tombol Batalkan + tahap terakhir (untuk dialog).
+let validation = null;
+
+// Tutup tab/refresh saat validasi berjalan juga membatalkannya: minta konfirmasi browser.
+window.addEventListener("beforeunload", (e) => {
+  if (validation && !validation.cancelled) { e.preventDefault(); e.returnValue = ""; }
+});
+
+$("cancelBtn").addEventListener("click", () => {
+  if (!validation) return;
+  const dlg = $("cancelDialog");
+  $("cancelStage").textContent = validation.stage || "memulai";
+  // Tombol "Ya, batalkan" baru aktif sesaat setelah dialog muncul, agar klik ganda / Enter
+  // yang terlanjur ditekan tidak langsung membatalkan.
+  const yes = $("cancelYes");
+  yes.disabled = true;
+  clearTimeout(validation.armTimer);
+  validation.armTimer = setTimeout(() => (yes.disabled = false), 700);
+  dlg.showModal();
+  $("cancelNo").focus();
+});
+$("cancelNo").addEventListener("click", () => $("cancelDialog").close());
+$("cancelYes").addEventListener("click", () => {
+  $("cancelDialog").close();
+  if (!validation || validation.cancelled) return;
+  validation.cancelled = true;
+  busy($("cancelBtn"), true, "Membatalkan…");
+  validation.controller.abort();
+});
+
 $("validateBtn").addEventListener("click", async () => {
-  if (!state.analysis || !state.result) return;
+  if (!state.analysis || !state.result || validation) return;
   const btn = $("validateBtn");
   resetValidation();
   logLines = [];
@@ -427,6 +457,10 @@ $("validateBtn").addEventListener("click", async () => {
   busy(btn, true, "Memvalidasi…");
   const status = liveStatus($("validateStatus"));
   status.set("Memulai validasi…");
+  validation = { controller: new AbortController(), stage: "memulai validasi", cancelled: false };
+  const cancelBtn = $("cancelBtn");
+  cancelBtn.hidden = false;
+  busy(cancelBtn, false);
   let lastAttempt = 1;
   let lastStatusLogged = "";
   let lastRun = null;
@@ -435,6 +469,7 @@ $("validateBtn").addEventListener("click", async () => {
     switch (e.type) {
       case "status":
         status.set(e.message, e.detail || "");
+        if (e.message) validation.stage = e.message.replace(/[…:]+$/, "");
         // Status berulang (mis. "Menunggu aplikasi merespons…" tiap 3 dtk) cukup di panel status, tidak di log.
         if (e.message && e.message !== lastStatusLogged) appendLog(`>>> ${e.message}`);
         lastStatusLogged = e.message || lastStatusLogged;
@@ -485,6 +520,7 @@ $("validateBtn").addEventListener("click", async () => {
   try {
     const res = await fetch("/api/validate", {
       method: "POST",
+      signal: validation.controller.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         analysis: state.analysis, files: state.result.files, autoFix: $("autoFix").checked, run: $("runApp").checked,
@@ -509,10 +545,26 @@ $("validateBtn").addEventListener("click", async () => {
       }
     }
   } catch (err) {
-    $("validateResult").innerHTML = `<div class="alert error">${esc(err.message)}</div>`;
+    if (validation.cancelled) {
+      appendLog(">>> Validasi dibatalkan oleh pengguna");
+      $("validateResult").innerHTML = `<div class="alert warn">Validasi dibatalkan pada tahap
+        <strong>${esc(validation.stage)}</strong>. Prosesnya dihentikan; image dan container demonya dihapus oleh server.
+        Klik <strong>Uji build &amp; jalankan</strong> untuk mengulang.</div>`;
+      const badge = $("validateBadge");
+      badge.hidden = false;
+      badge.className = "badge";
+      badge.textContent = "dibatalkan";
+    } else {
+      $("validateResult").innerHTML = `<div class="alert error">${esc(err.message)}</div>`;
+    }
   } finally {
     status.stop();
     busy(btn, false);
+    clearTimeout(validation.armTimer);
+    if ($("cancelDialog").open) $("cancelDialog").close(); // validasi selesai saat dialog masih terbuka
+    busy(cancelBtn, false);
+    cancelBtn.hidden = true;
+    validation = null;
   }
 });
 

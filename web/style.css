@@ -77,6 +77,21 @@ button.secondary { background: transparent; color: var(--accent); border: 1px so
 button.ghost { background: transparent; color: var(--code-text); padding: 4px 10px; font-weight: 500; }
 button.ghost:hover { background: rgba(255,255,255,.08); }
 button.link { background: none; color: var(--accent); padding: 0 4px; font-weight: 500; }
+button.danger { background: transparent; color: var(--err-border); border: 1px solid var(--err-border); }
+button.danger:hover:not(:disabled) { background: var(--err-bg); }
+button.danger-solid { background: var(--err-border); color: #fff; }
+.btn-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+dialog.confirm {
+  max-width: 460px; width: calc(100% - 32px); padding: 20px 22px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  box-shadow: 0 20px 50px rgba(0,0,0,.3);
+}
+dialog.confirm::backdrop { background: rgba(10,14,22,.55); }
+dialog.confirm h3 { margin: 0 0 8px; }
+dialog.confirm p { margin: 0 0 8px; }
+dialog.confirm ul { margin: 0 0 16px; padding-left: 18px; font-size: .9rem; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .examples { margin-top: 8px; font-size: .85rem; color: var(--muted); }
 
 .alert { margin-top: 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid; }

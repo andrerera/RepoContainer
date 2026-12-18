@@ -117,7 +117,10 @@
           <label class="check" id="runOptLabel"><input type="checkbox" id="runApp" checked>
             Setelah build lolos, jalankan container dan uji apakah aplikasinya merespons</label>
         </div>
-        <button id="validateBtn" type="button">Uji build &amp; jalankan</button>
+        <div class="btn-group">
+          <button id="validateBtn" type="button">Uji build &amp; jalankan</button>
+          <button id="cancelBtn" type="button" class="danger" hidden>Batalkan</button>
+        </div>
       </div>
       <div id="validateStatus" class="status" role="status" aria-live="polite" hidden></div>
       <ul id="buildList" class="buildlist"></ul>
@@ -129,6 +132,21 @@
       </details>
     </section>
   </main>
+
+  <!-- Konfirmasi pembatalan: tombol aman ("Lanjutkan") yang difokuskan, Esc = tidak jadi batal. -->
+  <dialog id="cancelDialog" class="confirm" aria-labelledby="cancelTitle" aria-describedby="cancelDesc">
+    <h3 id="cancelTitle">Batalkan validasi?</h3>
+    <p id="cancelDesc">Validasi sedang di tahap: <strong id="cancelStage">-</strong></p>
+    <ul class="muted">
+      <li>Proses yang sedang berjalan (<code>docker build</code>, uji jalan container, atau perbaikan AI) dihentikan dan progresnya hilang.</li>
+      <li>Image dan container demo dari validasi ini dihapus.</li>
+      <li>Jatah perbaikan AI yang sudah terpakai tidak bisa dikembalikan; file hasil perbaikan AI sejauh ini tetap disimpan.</li>
+    </ul>
+    <div class="dialog-actions">
+      <button id="cancelNo" type="button" class="secondary" autofocus>Lanjutkan validasi</button>
+      <button id="cancelYes" type="button" class="danger-solid">Ya, batalkan</button>
+    </div>
+  </dialog>
 
   <footer class="wrap foot">RepoContainer · analisis lewat API GitHub/GitLab · generator AI · validasi dengan Docker</footer>
   <script src="app.js"></script>
