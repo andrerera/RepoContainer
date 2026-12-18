@@ -114,26 +114,50 @@ func (g *Generator) fixLLM(ctx context.Context, a *analyzer.Analysis, p llm.Prov
 			f.Dockerfile, ctxDesc, f.Log)
 	}
 
-	content, usage, err := g.LLM.ChatJSON(ctx, p, []llm.Message{
+	msgs := []llm.Message{
 		{Role: "system", Content: systemPrompt + fixPrompt},
 		{Role: "user", Content: b.String()},
-	}, 8000)
-	if err != nil {
-		return Result{}, err
 	}
-	var out struct {
-		Files    []File   `json:"files"`
-		Notes    string   `json:"notes"`
-		Warnings []string `json:"warnings"`
+	var res Result
+	for try := 0; try < 2; try++ {
+		content, usage, err := g.LLM.ChatJSON(ctx, p, msgs, 8000)
+		if err != nil {
+			return Result{}, err
+		}
+		var out struct {
+			Files    []File   `json:"files"`
+			Notes    string   `json:"notes"`
+			Warnings []string `json:"warnings"`
+		}
+		if err := json.Unmarshal([]byte(stripFences(content)), &out); err != nil {
+			return Result{}, fmt.Errorf("output AI bukan JSON valid: %w", err)
+		}
+		fixed, err := sanitize(out.Files)
+		if err != nil {
+			return Result{}, err
+		}
+		merged := mergeFiles(files, fixed)
+		if out.Warnings == nil {
+			out.Warnings = []string{}
+		}
+		res = Result{Files: merged, Notes: out.Notes, Source: p.ID, Model: p.Model, Usage: &usage, Warnings: out.Warnings,
+			Changed: ChangedFiles(files, merged)}
+		if len(res.Changed) > 0 {
+			return res, nil
+		}
+		// Catatan perbaikan ditulis, tetapi isi file dikembalikan persis sama: build ulang akan gagal
+		// dengan cara yang sama. Minta sekali lagi dengan teguran eksplisit.
+		msgs = append(msgs,
+			llm.Message{Role: "assistant", Content: content},
+			llm.Message{Role: "user", Content: "Your reply did not change the content of ANY file, although your notes say: \"" +
+				out.Notes + "\". The files you returned are byte-for-byte identical to the current files, so the build would " +
+				"fail in exactly the same way. Apply the change you described to the file contents now and return the complete files."})
 	}
-	if err := json.Unmarshal([]byte(stripFences(content)), &out); err != nil {
-		return Result{}, fmt.Errorf("output AI bukan JSON valid: %w", err)
-	}
-	fixed, err := sanitize(out.Files)
-	if err != nil {
-		return Result{}, err
-	}
-	// Gabungkan: file yang tidak dikirim ulang oleh AI tetap dipakai versi lama.
+	return Result{}, errors.New("AI menjelaskan perbaikan tetapi tidak mengubah isi file apa pun (dua kali), jadi build ulang akan gagal dengan cara yang sama")
+}
+
+// mergeFiles: file yang dikirim ulang AI menggantikan versi lama; yang tidak dikirim tetap dipakai.
+func mergeFiles(files, fixed []File) []File {
 	merged := append([]File{}, files...)
 	idx := map[string]int{}
 	for i, f := range merged {
@@ -146,8 +170,28 @@ func (g *Generator) fixLLM(ctx context.Context, a *analyzer.Analysis, p llm.Prov
 			merged = append(merged, f)
 		}
 	}
-	if out.Warnings == nil {
-		out.Warnings = []string{}
+	return merged
+}
+
+// ChangedFiles: path file yang baru atau isinya berbeda (spasi di akhir baris diabaikan).
+func ChangedFiles(before, after []File) []string {
+	old := map[string]string{}
+	for _, f := range before {
+		old[f.Path] = normalizeWS(f.Content)
 	}
-	return Result{Files: merged, Notes: out.Notes, Source: p.ID, Model: p.Model, Usage: &usage, Warnings: out.Warnings}, nil
+	var out []string
+	for _, f := range after {
+		if c, ok := old[f.Path]; !ok || c != normalizeWS(f.Content) {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
+func normalizeWS(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " \t")
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
 }

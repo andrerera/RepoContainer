@@ -17,6 +17,16 @@ type DepFile struct {
 	Frameworks []string          `json:"frameworks,omitempty"`
 	Info       map[string]string `json:"info,omitempty"`
 	Excerpt    string            `json:"excerpt,omitempty"`
+
+	raw string // isi lengkap requirements.txt (Excerpt dipotong 3000 byte), untuk membaca semua pin
+}
+
+// pinText: isi lengkap file jika tersedia, selain itu potongannya.
+func (d DepFile) pinText() string {
+	if d.raw != "" {
+		return d.raw
+	}
+	return d.Excerpt
 }
 
 var submoduleKVRe = regexp.MustCompile(`^\s*(path|url)\s*=\s*(\S+)\s*$`)
@@ -243,6 +253,7 @@ func parseDep(d *DepFile, content string) {
 		parsePackageJSON(d, content)
 	case "requirements.txt":
 		d.Packages = parseRequirements(content)
+		d.raw = content
 	case "pipfile":
 		d.Packages = tomlSectionKeys(content, "packages")
 	case "pyproject.toml":

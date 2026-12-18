@@ -352,7 +352,7 @@ function renderRun(r) {
   const warn = r.httpStatus >= 500 || !!r.assetError;
   $("runResult").innerHTML = `<div class="runbox ${warn ? "warn" : "ok"}">
       <div class="runhead"><span class="dot live"></span><strong>${r.assetError ? "Aplikasi hidup, tetapi tampilan rusak" : "Aplikasi hidup"}</strong>
-        <span class="muted">merespons <b>HTTP ${r.httpStatus}</b> dalam ${r.seconds.toFixed(1)} dtk · ${how} · <code>${esc(r.dockerfile)}</code> · port ${esc(r.port)}</span></div>
+        <span class="muted">merespons <b>HTTP ${r.httpStatus}</b>${r.redirect ? ` (dialihkan ${esc(r.redirect)})` : ""}${r.endpoint ? ` · endpoint <code>${esc(r.endpoint)}</code>` : ""} dalam ${r.seconds.toFixed(1)} dtk · ${how} · <code>${esc(r.dockerfile)}</code> · port ${esc(r.port)}</span></div>
       <div class="row wrap-row">
         ${r.url ? `<a class="btn" href="${esc(r.url)}" target="_blank" rel="noopener">Buka aplikasi ↗</a>
                    <code class="url">${esc(r.url)}</code>` : ""}

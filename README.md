@@ -101,11 +101,27 @@ cache Docker tetap tersimpan (bersihkan dengan `docker builder prune` bila perlu
   sampai `RUN_WAIT`, atau membalas 5xx dianggap gagal selama perbaikan AI masih tersisa: log aplikasi (dan
   isi halaman error / log database yang gagal start) dikirim ke AI. Pada percobaan terakhir, aplikasi yang
   membalas 5xx tetap dibiarkan hidup agar bisa diperiksa.
+- **Redirect**: jika `/` dialihkan (mis. `302 → /auth/login`), status yang dilaporkan adalah status halaman
+  tujuan. Halaman tujuan yang membalas 5xx juga dianggap gagal.
+- **API tanpa halaman `/`**: jika `/` membalas 404, RepoContainer mencoba hingga 40 endpoint GET:
+  - route dari kode, digabung dengan prefix grup/router (mis. `r.Group("/api")` + `Group("/articles")` →
+    `/api/articles`);
+  - path umum (`/docs`, `/swagger`, `/health`, `/actuator/health`, …).
+
+  Endpoint pertama yang membalas 2xx dipakai untuk link **Buka aplikasi** dan alamat di `DOCKER.md`. Route
+  yang namanya mengubah data (logout/delete/reset) tidak dicoba.
 - **Cek tampilan (aset)**: jika `/` mengembalikan HTML, RepoContainer mengikuti redirect di host yang sama, lalu
-  mengambil hingga 15 CSS/JS/gambar/ikon yang dirujuk halaman (aset di domain lain/CDN dilewati). Jika ada
-  yang gagal (4xx/5xx), halaman dianggap tampil rusak: daftar URL gagal, beserta awalan path yang sama
-  (mis. `/nama-repo/`), dikirim ke AI untuk diperbaiki. Pada percobaan terakhir aplikasi tetap dibiarkan
-  hidup dengan peringatan "tampilan rusak", dan `DOCKER.md` tidak dibuat.
+  mengambil hingga 15 CSS/JS/gambar/ikon yang dirujuk halaman (aset di domain lain/CDN dilewati). Aset
+  dianggap gagal jika:
+  - membalas 4xx/5xx; atau
+  - file CSS/JS ternyata dijawab HTML, yaitu fallback SPA `try_files … /index.html` untuk file yang tidak ada.
+
+  Jika ada yang gagal, halaman dianggap tampil rusak, dan daftar URL gagal beserta awalan path yang sama
+  (mis. `/nama-repo/`) dikirim ke AI untuk diperbaiki. Pada percobaan terakhir aplikasi tetap dibiarkan hidup
+  dengan peringatan "tampilan rusak", dan `DOCKER.md` tidak dibuat.
+- **Perbaikan AI yang tidak mengubah apa pun**: jika AI menulis catatan perbaikan tetapi isi file yang
+  dikembalikan identik, AI diminta ulang sekali. Jika tetap identik, validasi berhenti dengan pesan jelas,
+  tanpa membangun ulang hal yang sama. Log menampilkan file mana yang benar-benar diubah AI.
 - **Base path**: jika situs disajikan di sub-path (mis. `/` dialihkan ke `/nama-repo/`), link **Buka aplikasi**
   dan alamat di `DOCKER.md` langsung menuju path itu.
 - Database dimulai kosong; migrasi berjalan jika konfigurasi hasil generate menjalankannya (AI diminta

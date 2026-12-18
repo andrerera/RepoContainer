@@ -23,6 +23,10 @@ type CodeFacts struct {
 	App      string    `json:"app,omitempty"`      // objek aplikasi web, mis. "app/routes.py: app = Flask(...)"
 	MainRun  *MainRun  `json:"mainRun,omitempty"`  // server dijalankan dari blok if __name__ == "__main__"
 	Launch   *Launch   `json:"launch,omitempty"`   // perintah server di skrip start repo (boot.sh, Procfile, …)
+	// Routes: path GET/route tanpa parameter yang didaftarkan kode (mis. "/ping", "/"); RoutePrefixes:
+	// prefix grup/router (mis. "/api", "/articles") yang mungkin digabung dengan route di file lain.
+	Routes        []string `json:"routes,omitempty"`
+	RoutePrefixes []string `json:"routePrefixes,omitempty"`
 	Snippets []string  `json:"snippets,omitempty"` // baris kode relevan "file:baris: kode"
 
 	appFile, appVar string
@@ -42,6 +46,38 @@ type Launch struct {
 var launchFiles = map[string]bool{
 	"boot.sh": true, "start.sh": true, "run.sh": true, "entrypoint.sh": true, "docker-entrypoint.sh": true,
 	"procfile": true, "start": true,
+}
+
+var (
+	// r.GET("/ping", …), router.get('/', …), @app.get("/items"), @bp.route("/"), http.HandleFunc("/x", …)
+	routeRe = regexp.MustCompile("(?:\\.|@[\\w.]*\\.)(?:GET|Get|get|route|api_route|HandleFunc|Handle)\\(\\s*[\"'`](/[^\"'`\\s]*)[\"'`]")
+	// r.Group("/api"), app.use('/api/users', …), include_router(r, prefix="/v1"), Blueprint(..., url_prefix="/auth")
+	routePrefixRe = regexp.MustCompile("(?:\\.(?:Group|group|use|include_router|register_blueprint|mount|Route)\\(\\s*[\"'`](/[^\"'`\\s]*)[\"'`])|(?:\\b(?:url_)?prefix\\s*=\\s*[\"'](/[^\"']*)[\"'])")
+)
+
+const (
+	maxRoutes       = 30
+	maxRoutePrefixs = 15
+)
+
+// cleanRoute menolak path berparameter (:id, {id}, <int:id>, *) yang tidak bisa dicoba begitu saja.
+func cleanRoute(p string) string {
+	if strings.ContainsAny(p, ":{}<>*$") {
+		return ""
+	}
+	return p
+}
+
+func appendUniq(list []string, s string, max int) []string {
+	if s == "" || len(list) >= max {
+		return list
+	}
+	for _, x := range list {
+		if x == s {
+			return list
+		}
+	}
+	return append(list, s)
 }
 
 var (
@@ -182,13 +218,19 @@ func pickCodeFiles(st *Stack, files map[string]bool) []string {
 			score = 100
 		case base == "server" || base == "app" || base == "index" || base == "main" || base == "wsgi" || base == "asgi":
 			score = 60
-		case base == "run" || base == "routes" || base == "views" || base == "api" || base == "application" || base == "manage":
+		case base == "run" || base == "routes" || base == "views" || base == "api" || base == "application" || base == "manage" ||
+			base == "router" || base == "routers" || base == "urls":
 			score = 55
 		case strings.Contains(base, "database") || base == "db" || strings.Contains(base, "mongo") || strings.Contains(base, "connection") ||
 			strings.Contains(base, "config") || base == "settings" || strings.HasPrefix(base, "application") || base == "env":
 			score = 50
-		case st.Runtime == "python" && !strings.Contains(rel, "/"):
-			score = 45 // modul Python di root (mis. microblog.py berisi app = create_app())
+		case (st.Runtime == "python" || st.Runtime == "go") && !strings.Contains(rel, "/"):
+			// Modul Python di root (mis. microblog.py: app = create_app()) atau file package main Go
+			// yang tidak bernama main.go (mis. hello.go berisi router & grup route).
+			score = 45
+			if st.Runtime == "go" && (st.Entrypoint == "" || st.Entrypoint == ".") {
+				score = 65
+			}
 		default:
 			continue
 		}
@@ -310,6 +352,17 @@ func extractFacts(cf *CodeFacts, runtime, file, src string, envSeen map[string]b
 			// localhost sebagai nilai default env (os.getenv("X", "…localhost…")) bisa ditimpa env: bukan masalah.
 			if h := urlHost(m[2]); h != "" && !(readsEnv && isLocalHost(h)) {
 				cf.Hosts = appendHost(cf.Hosts, HostRef{Scheme: m[1], Host: h, File: file})
+			}
+		}
+		for _, m := range routeRe.FindAllStringSubmatch(t, -1) {
+			if r := cleanRoute(m[1]); r != "/" {
+				cf.Routes = appendUniq(cf.Routes, r, maxRoutes)
+			}
+		}
+		for _, m := range routePrefixRe.FindAllStringSubmatch(t, -1) {
+			p := m[1] + m[2]
+			if p = strings.TrimRight(cleanRoute(p), "/"); p != "" {
+				cf.RoutePrefixes = appendUniq(cf.RoutePrefixes, p, maxRoutePrefixs)
 			}
 		}
 		if runtime == "node" {

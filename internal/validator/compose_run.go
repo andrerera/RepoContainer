@@ -275,13 +275,13 @@ func (v *Validator) runCompose(ctx context.Context, src string, plan *composePla
 					v.addNetwork(project, network)
 				}
 			}
-			pr := v.probe(ctx, id, sr.Port, network, name, stackFor(a, sr.Dockerfile).Info["basePath"], emit)
+			pr := v.probe(ctx, id, sr.Port, network, name, hintsFor(stackFor(a, sr.Dockerfile)), emit)
 			if pr.hostPort != "" {
 				sr.URL = v.publicURL(pr.hostPort) + strings.TrimPrefix(pr.path, "/")
 			}
-			if sr.Dockerfile == primaryDF {
-				res.AssetError = pr.assetErr
-				res.Notes = append(res.Notes, assetNotes(pr)...)
+			if sr.Dockerfile == primaryDF && pr.err == nil {
+				res.AssetError, res.Redirect, res.Endpoint = pr.assetErr, pr.redirect, pr.endpoint
+				res.Notes = append(res.Notes, probeNotes(pr)...)
 			}
 			if pr.err != nil {
 				sr.Error = pr.err.Error()
@@ -315,7 +315,6 @@ func (v *Validator) runCompose(ctx context.Context, src string, plan *composePla
 		res.Services = markStopped(res.Services)
 		return res
 	}
-	res.Notes = append(res.Notes, statusNotes(main.HTTPStatus)...)
 	// Hanya layanan pendukung yang benar-benar dinyalakan (dependency service yang di-build).
 	backing = runningBacking(project, built)
 	if len(backing) > 0 {

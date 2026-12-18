@@ -141,6 +141,32 @@ func TestPythonMicroblogFacts(t *testing.T) {
 	}
 }
 
+func TestPickCodeFilesGoRootMain(t *testing.T) {
+	files := map[string]bool{"hello.go": true, "articles/routers.go": true, "users/routers.go": true,
+		"common/database.go": true, "articles/models.go": true}
+	paths := pickCodeFiles(&Stack{Runtime: "go", Entrypoint: "."}, files)
+	if !containsStr(paths, "hello.go") || !containsStr(paths, "articles/routers.go") {
+		t.Fatalf("paths = %v", paths)
+	}
+}
+
+func TestExtractRoutes(t *testing.T) {
+	cf := &CodeFacts{}
+	seen := map[string]bool{}
+	extractFacts(cf, "go", "hello.go", "r := gin.Default()\nv1 := r.Group(\"/api\")\nusers.UsersRegister(v1.Group(\"/users\"))\n"+
+		"testAuth := r.Group(\"/api/ping\")\ntestAuth.GET(\"/\", func(c *gin.Context) {})\nr.GET(\"/articles/:slug\", x)\n", seen)
+	extractFacts(cf, "go", "articles/routers.go", "router.GET(\"/feed\", ArticleFeed)\n// router.GET(\"/old\", x)\n", seen)
+	extractFacts(cf, "python", "app/main/routes.py", "@bp.route('/explore')\n@bp.route('/user/<username>')\n"+
+		"app.register_blueprint(auth_bp, url_prefix='/auth')\n@router.get(\"/items/{id}\")\n", seen)
+	extractFacts(cf, "node", "src/app.js", "app.use('/api/users', userRoutes);\nrouter.get(`/health`, h);\n", seen)
+	if strings.Join(cf.Routes, ",") != "/feed,/explore,/health" {
+		t.Errorf("routes = %v", cf.Routes)
+	}
+	if strings.Join(cf.RoutePrefixes, ",") != "/api,/users,/api/ping,/auth,/api/users" {
+		t.Errorf("prefixes = %v", cf.RoutePrefixes)
+	}
+}
+
 func TestPythonForWheelPins(t *testing.T) {
 	req := DepFile{Kind: "requirements.txt", Excerpt: "Flask==3.0.0\nmultidict==6.0.4\nMarkupSafe==2.1.3\n"}
 	if v, why := pythonForOldPins([]DepFile{req}); v != "3.11" || why != "multidict==6.0.4" {
@@ -149,6 +175,13 @@ func TestPythonForWheelPins(t *testing.T) {
 	req.Excerpt = "Flask==3.0.0\nmultidict==6.1.0\ngreenlet==3.0.1\n"
 	if v, _ := pythonForOldPins([]DepFile{req}); v != "" {
 		t.Fatalf("pin baru tidak perlu Python lama: %s", v)
+	}
+	// Pin di bawah batas potongan 3000 byte tetap terbaca dari isi lengkap.
+	long := DepFile{Path: "requirements.txt", Kind: "requirements.txt"}
+	parseDep(&long, strings.Repeat("some-package-name==1.2.3\n", 150)+"multidict==6.0.4\n")
+	long.Excerpt = "dipotong"
+	if v, _ := pythonForOldPins([]DepFile{long}); v != "3.11" {
+		t.Fatalf("pin di akhir file terlewat: %q", v)
 	}
 	// Pin yang butuh 3.8 tidak boleh "dinaikkan" ke 3.11.
 	req.Excerpt = "Flask==1.0.2\nnumpy==1.21.0\n"

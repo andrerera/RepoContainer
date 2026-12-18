@@ -31,6 +31,7 @@ type Result struct {
 	Usage    *llm.Usage `json:"-"`
 	Warnings []string   `json:"warnings"`
 	Lint     []string   `json:"lint"`
+	Changed  []string   `json:"-"` // Fix: file yang isinya benar-benar diubah AI
 }
 
 // Options disediakan untuk pengaturan per permintaan di masa depan. Saat ini generator
@@ -161,6 +162,9 @@ Requirements:
 - stack.code.launch is the server command from the repository's own start script (boot.sh, Procfile, …):
   use its port and module (EXPOSE / ports must match launch.port). If you run that script as ENTRYPOINT,
   the container listens on exactly that port.
+- Go with cgo (e.g. github.com/mattn/go-sqlite3 needs CGO_ENABLED=1): builder and runtime must use the SAME
+  libc: golang:X-alpine → alpine runtime, golang:X-bookworm → debian:bookworm-slim. A musl binary on a glibc
+  image (or the reverse) fails with "exec /app/app: no such file or directory" although the file exists.
 - A Next.js app with output: "export" (stack.staticSite with outputDir "out") cannot run "next start":
   build it and serve out/ with nginx.
 - Runtime version must suit the pinned dependencies. stack.version already accounts for old pins (e.g.

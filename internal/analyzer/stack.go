@@ -543,7 +543,7 @@ func pythonForOldPins(group []DepFile) (string, string) {
 		if d.Kind != "requirements.txt" {
 			continue
 		}
-		for _, m := range oldPinRe.FindAllStringSubmatch(d.Excerpt, -1) {
+		for _, m := range oldPinRe.FindAllStringSubmatch(d.pinText(), -1) {
 			major, _ := strconv.Atoi(m[2])
 			minor, _ := strconv.Atoi(m[3])
 			pkg := strings.ToLower(m[1])
@@ -564,7 +564,7 @@ func pythonForOldPins(group []DepFile) (string, string) {
 		}
 		// Paket berekstensi C yang versi lamanya belum punya wheel untuk Python 3.12: di image slim
 		// (tanpa gcc) pip gagal mengompilasinya. Python 3.11 masih punya wheel untuk semuanya.
-		for _, m := range wheelPinRe.FindAllStringSubmatch(d.Excerpt, -1) {
+		for _, m := range wheelPinRe.FindAllStringSubmatch(d.pinText(), -1) {
 			pkg := strings.ToLower(m[1])
 			if min, ok := py312Wheels[pkg]; ok && versionLess(m[2], min) && (best == "" || versionLess("3.11", best)) {
 				best, why = "3.11", m[1]+"=="+m[2]

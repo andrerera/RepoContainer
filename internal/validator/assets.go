@@ -111,6 +111,7 @@ func pickAssets(page *url.URL, refs []assetRef) []assetRef {
 
 type assetReport struct {
 	page    string   // path halaman yang diperiksa (setelah redirect)
+	status  int      // status HTTP halaman itu (setelah redirect)
 	checked int      // jumlah aset yang dicoba
 	broken  []string // "404 /path" untuk aset yang gagal
 	// redirect: redirect absolut ke host/port lain ("/ → http://localhost/repo/"); kosong jika aman.
@@ -153,12 +154,16 @@ func checkAssets(ctx context.Context, target string) (assetReport, error) {
 	resp.Body.Close()
 	page := resp.Request.URL
 	rep.page = page.RequestURI()
+	rep.status = resp.StatusCode
+	if resp.StatusCode >= 400 {
+		return rep, nil // halaman error: asetnya tidak relevan
+	}
 	if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") {
 		return rep, nil
 	}
 	for _, a := range pickAssets(page, assetRefs(string(data))) {
 		rep.checked++
-		status, err := fetchStatus(ctx, client, a.url)
+		status, ctype, err := fetchAsset(ctx, client, a.url)
 		u, _ := url.Parse(a.url)
 		where := a.url
 		if u != nil {
@@ -169,6 +174,11 @@ func checkAssets(ctx context.Context, target string) (assetReport, error) {
 			rep.broken = append(rep.broken, "error "+where+" ("+err.Error()+")")
 		case status >= 400:
 			rep.broken = append(rep.broken, fmt.Sprintf("%d %s", status, where))
+		case (a.kind == "css" || a.kind == "js") && strings.Contains(ctype, "text/html"):
+			// Fallback SPA (try_files … /index.html) membalas HTML 200 untuk file yang tidak ada;
+			// browser menolaknya sebagai CSS/JS, jadi tampilan tetap rusak.
+			rep.broken = append(rep.broken, fmt.Sprintf("%d %s (berisi HTML, bukan %s: file tidak ada, dijawab fallback index.html)",
+				status, where, strings.ToUpper(a.kind)))
 		}
 		if ctx.Err() != nil {
 			return rep, ctx.Err()
@@ -178,14 +188,20 @@ func checkAssets(ctx context.Context, target string) (assetReport, error) {
 }
 
 func fetchStatus(ctx context.Context, client *http.Client, u string) (int, error) {
+	st, _, err := fetchAsset(ctx, client, u)
+	return st, err
+}
+
+// fetchAsset: status dan Content-Type (huruf kecil) sebuah URL.
+func fetchAsset(ctx context.Context, client *http.Client, u string) (int, string, error) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<20))
 	resp.Body.Close()
-	return resp.StatusCode, nil
+	return resp.StatusCode, strings.ToLower(resp.Header.Get("Content-Type")), nil
 }
 
 // failure menyusun pesan & log untuk AI/pengguna; kosong jika semua aset termuat.

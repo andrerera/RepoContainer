@@ -106,6 +106,30 @@ func TestCheckAssetsAbsoluteRedirectLosesPort(t *testing.T) {
 	}
 }
 
+// try_files … /index.html: aset yang tidak ada dijawab HTML 200; tetap harus dianggap rusak.
+func TestCheckAssetsSPAFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gfbs3-portfolio-demo/me.png" {
+			w.Header().Set("Content-Type", "image/png")
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(portfolioHTML))
+	}))
+	defer srv.Close()
+	rep, err := checkAssets(context.Background(), srv.URL+"/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 3 CSS/JS menjawab HTML → rusak; favicon & gambar tidak dinilai dari Content-Type.
+	if len(rep.broken) != 3 || !strings.Contains(rep.broken[0], "200 /gfbs3-portfolio-demo/_next/static/chunks/a.css (berisi HTML, bukan CSS") {
+		t.Fatalf("broken = %v", rep.broken)
+	}
+	if _, logs := rep.failure("/gfbs3-portfolio-demo"); !strings.Contains(logs, "berawalan /gfbs3-portfolio-demo/") {
+		t.Fatalf("logs = %s", logs)
+	}
+}
+
 func TestCheckAssetsNonHTML(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

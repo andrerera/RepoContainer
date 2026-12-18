@@ -43,6 +43,10 @@ type RunResult struct {
 	Notes      []string `json:"notes,omitempty"`
 	// AssetError: halaman termuat tetapi CSS/JS/gambar yang dirujuknya gagal (tampilan rusak).
 	AssetError string `json:"assetError,omitempty"`
+	// Redirect: "/" dialihkan (mis. "302 → /auth/login"); HTTPStatus adalah status halaman tujuan.
+	Redirect string `json:"redirect,omitempty"`
+	// Endpoint: "/" tidak ada (404) tetapi endpoint ini aktif; URL menunjuk ke sini.
+	Endpoint string `json:"endpoint,omitempty"`
 
 	Mode     string          `json:"mode,omitempty"`     // "container" | "compose"
 	Services []ServiceResult `json:"services,omitempty"` // mode compose: hasil per service yang di-build
@@ -137,7 +141,7 @@ func (v *Validator) runApp(ctx context.Context, src string, b BuildResult, docke
 	res.Container = name
 	v.track(&runInfo{name: name, images: []string{b.image}, started: time.Now()})
 
-	pr := v.probe(ctx, name, port, network, "aplikasi", st.Info["basePath"], emit)
+	pr := v.probe(ctx, name, port, network, "aplikasi", hintsFor(st), emit)
 	res.Seconds = pr.seconds
 	if pr.err != nil {
 		res.Error, res.Logs = pr.err.Error(), pr.logs
@@ -146,11 +150,11 @@ func (v *Validator) runApp(ctx context.Context, src string, b BuildResult, docke
 		return res
 	}
 	res.OK, res.HTTPStatus, res.Logs, res.AssetError = true, pr.status, pr.logs, pr.assetErr
+	res.Redirect, res.Endpoint = pr.redirect, pr.endpoint
 	if pr.hostPort != "" {
 		res.URL = v.publicURL(pr.hostPort) + strings.TrimPrefix(pr.path, "/")
 	}
-	res.Notes = append(res.Notes, statusNotes(pr.status)...)
-	res.Notes = append(res.Notes, assetNotes(pr)...)
+	res.Notes = append(res.Notes, probeNotes(pr)...)
 	res.ExpiresAt = v.scheduleStop(name)
 	return res
 }
@@ -164,11 +168,26 @@ type probeResult struct {
 	err      error
 	assetErr string // halaman termuat tetapi aset CSS/JS/gambar gagal
 	assetLog string
+
+	redirect       string // "302 → /login": / dialihkan; status di atas milik halaman tujuan
+	endpoint       string // / 404: endpoint GET yang ditemukan aktif (mis. /api/articles)
+	endpointStatus int
 }
 
 // probe menunggu satu container (id/nama) merespons HTTP di port-nya. Log container
 // di-stream selama menunggu. Saat gagal, log dibaca untuk mencari petunjuk port.
-func (v *Validator) probe(ctx context.Context, id, port, network, label, basePath string, emit func(Event)) probeResult {
+// probeHints: fakta analisis yang membantu menilai respons aplikasi.
+type probeHints struct {
+	basePath string              // sub-path situs (stack.info.basePath)
+	code     *analyzer.CodeFacts // route/prefix dari kode, untuk mencari endpoint API
+}
+
+func hintsFor(st analyzer.Stack) probeHints {
+	return probeHints{basePath: st.Info["basePath"], code: st.Code}
+}
+
+func (v *Validator) probe(ctx context.Context, id, port, network, label string, hints probeHints, emit func(Event)) probeResult {
+	basePath := hints.basePath
 	pr := probeResult{path: "/"}
 	pr.hostPort = publishedPort(id, port)
 	target := ""
@@ -223,6 +242,21 @@ func (v *Validator) probe(ctx context.Context, id, port, network, label, basePat
 		}
 	} else {
 		v.probeAssets(ctx, id, target, basePath, &pr, emit)
+		switch {
+		case pr.status >= 500:
+			// / dialihkan ke halaman yang error (mis. /login membalas 500).
+			pr.logs = fmt.Sprintf("Redirect %s berakhir dengan HTTP %d.\n\n%s", pr.redirect, pr.status, tailLines(containerLogs(id, 300), 25))
+		case pr.status == 404:
+			emit(Event{Type: "status", Message: "Halaman / tidak ada; mencari endpoint yang aktif…"})
+			cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			if hit, ok := findEndpoint(cctx, target, endpointCandidates(hints.code)); ok {
+				pr.endpoint, pr.endpointStatus = hit.path, hit.status
+				if hit.status < 300 {
+					pr.path = hit.path
+				}
+			}
+			cancel()
+		}
 	}
 	return pr
 }
@@ -247,6 +281,11 @@ func (v *Validator) probeAssets(ctx context.Context, id, target, basePath string
 	if err != nil {
 		return // gagal memuat ulang halaman: tidak cukup bukti untuk menyatakan aset rusak
 	}
+	if pr.status >= 300 && pr.status < 400 && rep.status != 0 {
+		// Yang dilihat pengguna adalah halaman tujuan redirect, jadi statusnya yang dilaporkan.
+		pr.redirect = fmt.Sprintf("%d → %s", pr.status, rep.page)
+		pr.status = rep.status
+	}
 	if pr.path == "/" && basePath != "" && strings.HasPrefix(rep.page, basePath+"/") {
 		// / dialihkan ke base path (mis. /repo/): link Buka aplikasi langsung ke sana. Redirect lain
 		// (mis. ke halaman login) tidak dipakai: browser akan mengikutinya sendiri dari /.
@@ -269,19 +308,24 @@ func (v *Validator) scheduleStop(name string) int64 {
 	return time.Now().Add(v.cfg.RunTTL).UnixMilli()
 }
 
-func statusNotes(status int) []string {
-	switch {
-	case status >= 500:
-		return []string{fmt.Sprintf("Server hidup tetapi halaman / membalas HTTP %d (error server). Cek log aplikasi.", status)}
-	case status == 404:
-		return []string{"Server hidup; halaman / memang tidak ada (HTTP 404). Coba buka endpoint lain dari aplikasi ini."}
-	}
-	return nil
-}
-
-func assetNotes(pr probeResult) []string {
+// probeNotes menjelaskan hasil uji jalan satu service kepada pengguna.
+func probeNotes(pr probeResult) []string {
 	var out []string
-	if pr.path != "/" && pr.path != "" {
+	if pr.redirect != "" {
+		out = append(out, fmt.Sprintf("Halaman / dialihkan (%s) dan halaman tujuannya membalas HTTP %d.", pr.redirect, pr.status))
+	}
+	switch {
+	case pr.status >= 500:
+		out = append(out, fmt.Sprintf("Server hidup tetapi halamannya membalas HTTP %d (error server). Cek log aplikasi.", pr.status))
+	case pr.status == 404 && pr.endpoint != "" && pr.endpointStatus < 300:
+		out = append(out, fmt.Sprintf("Halaman / tidak ada (HTTP 404), wajar untuk API. Endpoint %s membalas HTTP %d, jadi link Buka aplikasi membuka endpoint itu.",
+			pr.endpoint, pr.endpointStatus))
+	case pr.status == 404 && pr.endpoint != "":
+		out = append(out, fmt.Sprintf("Halaman / tidak ada (HTTP 404). Endpoint %s ada tetapi butuh login (HTTP %d).", pr.endpoint, pr.endpointStatus))
+	case pr.status == 404:
+		out = append(out, "Server hidup; halaman / memang tidak ada (HTTP 404) dan tidak ada endpoint GET umum yang membalas. Coba endpoint lain dari aplikasi ini.")
+	}
+	if pr.path != "/" && pr.path != "" && pr.endpoint == "" {
 		out = append(out, "Situs disajikan di "+pr.path+" (base path dari konfigurasi build), jadi link Buka aplikasi langsung membuka path itu.")
 	}
 	if pr.assetErr != "" {

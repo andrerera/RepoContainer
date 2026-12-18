@@ -248,7 +248,9 @@ func (v *Validator) Run(ctx context.Context, gen *generator.Generator, req Reque
 					v.StopRun(run.Container)
 					run.OK, run.Container, run.URL, run.ExpiresAt = false, "", "", 0
 					run.Services = markStopped(run.Services)
-					if run.HTTPStatus >= 500 {
+					if run.HTTPStatus >= 500 && run.Redirect != "" {
+						run.Error = fmt.Sprintf("Aplikasi hidup tetapi halaman / dialihkan (%s) ke halaman yang membalas HTTP %d (error server).", run.Redirect, run.HTTPStatus)
+					} else if run.HTTPStatus >= 500 {
 						run.Error = fmt.Sprintf("Aplikasi hidup tetapi halaman / membalas HTTP %d (error server).", run.HTTPStatus)
 					} else {
 						run.Error = run.AssetError
@@ -318,7 +320,7 @@ func (v *Validator) Run(ctx context.Context, gen *generator.Generator, req Reque
 		history = append(history, attemptNote{Attempt: attempt, Problem: problemSummary(failures), Fix: fixed.Notes})
 		files = fixed.Files
 		emit(Event{Type: "files", Attempt: attempt + 1, Files: files, Notes: fixed.Notes,
-			Message: "AI mengirim versi perbaikan; build ulang…"})
+			Message: "AI mengirim versi perbaikan (file diubah: " + strings.Join(fixed.Changed, ", ") + "); build ulang…"})
 	}
 	return nil
 }
