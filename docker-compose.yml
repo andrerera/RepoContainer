@@ -1,0 +1,18 @@
+services:
+  repocontainer:
+    build: .
+    image: repocontainer:latest
+    ports:
+      - "8080:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Fitur validasi build: menjalankan `docker build` sungguhan lewat Docker di host.
+      # PERINGATAN: akses ke docker.sock setara akses root ke host. Aman untuk pemakaian lokal,
+      # tetapi JANGAN di-deploy publik dengan setelan ini. Untuk mematikan: set ke "false"
+      # dan hapus mount docker.sock di bawah.
+      BUILD_VALIDATION: ${BUILD_VALIDATION:-true}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped

@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RepoContainer</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='3' y='9' width='26' height='17' rx='3' fill='%232f6fed'/><rect x='7' y='5' width='8' height='6' rx='1.5' fill='%2393b4f8'/><rect x='17' y='5' width='8' height='6' rx='1.5' fill='%2393b4f8'/></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <div class="brand">
+        <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><rect x="3" y="9" width="26" height="17" rx="3" fill="currentColor"/><rect x="7" y="5" width="8" height="6" rx="1.5" fill="currentColor" opacity=".45"/><rect x="17" y="5" width="8" height="6" rx="1.5" fill="currentColor" opacity=".45"/></svg>
+        <span>RepoContainer</span>
+      </div>
+      <p class="tagline">Ubah repositori GitHub/GitLab publik menjadi Dockerfile siap pakai.</p>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- Langkah 1 -->
+    <section class="card">
+      <h2><span class="step">1</span> URL repositori</h2>
+      <form id="analyzeForm" class="row">
+        <input id="repoUrl" type="text" placeholder="https://github.com/owner/repo atau https://gitlab.com/group/repo" required autocomplete="off">
+        <button id="analyzeBtn" type="submit">Analisis</button>
+      </form>
+      <div class="examples">Contoh:
+        <button type="button" class="link" data-url="https://github.com/gothinkster/node-express-realworld-example-app">Express</button>
+        <button type="button" class="link" data-url="https://github.com/tiangolo/full-stack-fastapi-template">FastAPI</button>
+        <button type="button" class="link" data-url="https://github.com/gin-gonic/examples">Go Gin</button>
+        <button type="button" class="link" data-url="https://github.com/spring-projects/spring-petclinic">Spring Boot</button>
+      </div>
+      <div id="analyzeStatus" class="status" role="status" aria-live="polite" hidden></div>
+      <div id="analyzeErr" class="alert error" hidden></div>
+    </section>
+
+    <!-- Langkah 2 -->
+    <section id="analysisCard" class="card" hidden>
+      <h2><span class="step">2</span> Hasil analisis</h2>
+      <div id="repoMeta" class="meta"></div>
+      <div id="warnings"></div>
+
+      <h3>Bahasa pemrograman</h3>
+      <div id="langBar" class="langbar"></div>
+      <ul id="langLegend" class="legend"></ul>
+
+      <div id="components"></div>
+
+      <div class="grid2">
+        <div>
+          <h3>Stack utama</h3>
+          <table id="stackTable" class="kv"></table>
+        </div>
+        <div>
+          <h3>File dependency</h3>
+          <div id="depList" class="deps"></div>
+        </div>
+      </div>
+
+      <details class="tree">
+        <summary>Struktur file</summary>
+        <pre id="treeView"></pre>
+      </details>
+    </section>
+
+    <!-- Langkah 3 -->
+    <section id="generateCard" class="card" hidden>
+      <h2><span class="step">3</span> Generate Dockerfile</h2>
+      <div class="row wrap-row">
+        <p class="hint grow">AI menyusun Dockerfile, docker-compose.yml, dan konfigurasi pendukung dari hasil analisis di atas.</p>
+        <button id="generateBtn" type="button">Generate dengan AI</button>
+      </div>
+      <div id="aiUnavailable" class="alert warn" hidden>AI generator belum dikonfigurasi di server. Isi API key AI di file
+        <code>.env</code> lalu restart RepoContainer.</div>
+      <div id="generateStatus" class="status" role="status" aria-live="polite" hidden></div>
+      <div id="generateErr" class="alert error" hidden></div>
+    </section>
+
+    <!-- Hasil -->
+    <section id="resultCard" class="card" hidden>
+      <div class="result-head">
+        <h2>File hasil generate <span id="sourceBadge" class="badge"></span></h2>
+        <button id="zipBtn" type="button" class="secondary">Unduh semua (.zip)</button>
+      </div>
+      <div id="resultWarnings"></div>
+      <div id="tabs" class="tabs" role="tablist"></div>
+      <div class="codebox">
+        <div class="codebar">
+          <span id="filePath"></span>
+          <span>
+            <button id="mdToggle" type="button" class="ghost" hidden>Lihat sumber</button>
+            <button id="copyBtn" type="button" class="ghost">Salin</button>
+            <button id="dlBtn" type="button" class="ghost">Unduh</button>
+          </span>
+        </div>
+        <pre id="code"></pre>
+        <div id="mdView" class="md" hidden></div>
+      </div>
+      <h3>Catatan</h3>
+      <pre id="notes" class="notes"></pre>
+      <div id="lint"></div>
+    </section>
+
+    <!-- Langkah 4: validasi build -->
+    <section id="validateCard" class="card" hidden>
+      <h2><span class="step">4</span> Validasi build <span id="validateBadge" class="badge" hidden></span></h2>
+      <p class="muted">Mengunduh source repositori, menaruh file hasil generate di atasnya, lalu menjalankan
+        <code>docker build</code> sungguhan. Jika lolos, container dijalankan dan diuji lewat HTTP untuk
+        membuktikan aplikasinya hidup. Image dan container dihapus otomatis.</p>
+      <p id="validateUnavailable" class="alert warn" hidden></p>
+      <div class="row wrap-row">
+        <div class="checks">
+          <label class="check"><input type="checkbox" id="autoFix" checked>
+            Jika gagal, kirim log error ke AI untuk diperbaiki otomatis (maks. <span id="maxAttempts">3</span> percobaan)</label>
+          <label class="check" id="runOptLabel"><input type="checkbox" id="runApp" checked>
+            Setelah build lolos, jalankan container dan uji apakah aplikasinya merespons</label>
+        </div>
+        <button id="validateBtn" type="button">Uji build &amp; jalankan</button>
+      </div>
+      <div id="validateStatus" class="status" role="status" aria-live="polite" hidden></div>
+      <ul id="buildList" class="buildlist"></ul>
+      <div id="runResult"></div>
+      <div id="validateResult"></div>
+      <details id="logBox" class="tree" hidden>
+        <summary>Log build</summary>
+        <pre id="buildLog"></pre>
+      </details>
+    </section>
+  </main>
+
+  <footer class="wrap foot">RepoContainer · analisis lewat API GitHub/GitLab · generator AI · validasi dengan Docker</footer>
+  <script src="app.js"></script>
+</body>
+</html>

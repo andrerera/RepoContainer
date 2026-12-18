@@ -1,0 +1,2 @@
+# Simpan dan checkout semua file teks dengan akhir baris LF (Dockerfile, skrip, Go)
+* text=auto eol=lf

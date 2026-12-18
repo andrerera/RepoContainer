@@ -1,0 +1,16 @@
+# Rahasia: API key & token hanya di .env (jangan pernah di-commit)
+.env
+.env.*
+!.env.example
+
+# Hasil build lokal
+/repocontainer
+/repocontainer.exe
+*.test
+*.out
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
