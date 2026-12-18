@@ -124,7 +124,9 @@ type BuildResult struct {
 	ImageSize  string  `json:"imageSize,omitempty"`
 	Error      string  `json:"error,omitempty"`
 	LogTail    string  `json:"-"`
-	image      string  // tag image yang disimpan untuk dijalankan (kosong = sudah dihapus)
+	// NetRetried: build ini pengulangan otomatis setelah gangguan jaringan (bukan perbaikan AI).
+	NetRetried bool   `json:"netRetried,omitempty"`
+	image      string // tag image yang disimpan untuk dijalankan (kosong = sudah dihapus)
 	exposed    string  // JSON .Config.ExposedPorts dari image
 }
 
@@ -209,9 +211,29 @@ func (v *Validator) Run(ctx context.Context, gen *generator.Generator, req Reque
 			emit(Event{Type: "status", Attempt: attempt, Dockerfile: df,
 				Message: fmt.Sprintf("Percobaan %d/%d: docker build %s", attempt, maxAttempts, df),
 				Detail:  detail})
-			res := v.build(ctx, src, df, bctx, keep(df), func(line string) {
+			logLine := func(line string) {
 				emit(Event{Type: "log", Attempt: attempt, Dockerfile: df, Line: line})
-			})
+			}
+			res := v.build(ctx, src, df, bctx, keep(df), logLine)
+			if why := netFailure(res); why != "" && ctx.Err() == nil {
+				// Gangguan jaringan sesaat: ulang build yang sama (layer selesai diambil dari cache)
+				// tanpa memakai jatah perbaikan AI.
+				failed := res
+				failed.Error = "gangguan jaringan, diulang otomatis: " + why
+				emit(Event{Type: "build", Attempt: attempt, Build: &failed})
+				emit(Event{Type: "status", Attempt: attempt, Dockerfile: df,
+					Message: fmt.Sprintf("Build %s gagal karena gangguan jaringan; diulang otomatis (tanpa memakai jatah perbaikan AI)…", df),
+					Detail:  why})
+				logLine(">>> Gangguan jaringan terdeteksi: " + why + " → build diulang")
+				select {
+				case <-time.After(5 * time.Second):
+				case <-ctx.Done():
+				}
+				if ctx.Err() == nil {
+					res = v.build(ctx, src, df, bctx, keep(df), logLine)
+					res.NetRetried = true
+				}
+			}
 			if res.image != "" {
 				kept[df] = res
 			}

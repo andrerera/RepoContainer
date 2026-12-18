@@ -411,7 +411,7 @@ function appendLog(line) {
 function addBuild(attempt, b) {
   const li = document.createElement("li");
   li.innerHTML = `<span class="${b.ok ? "ok" : "fail"}">${b.ok ? "✓ Berhasil" : "✗ Gagal"}</span>
-    <span>Percobaan ${attempt} · <code>${esc(b.dockerfile)}</code></span>
+    <span>Percobaan ${attempt} · <code>${esc(b.dockerfile)}</code>${b.netRetried ? ' <span class="muted">(diulang setelah gangguan jaringan)</span>' : ""}</span>
     <span class="muted">${b.seconds.toFixed(0)} dtk${b.imageSize ? " · image " + esc(b.imageSize) : ""}</span>
     ${b.error ? `<span class="err">${esc(b.error)}</span>` : ""}`;
   $("buildList").appendChild(li);

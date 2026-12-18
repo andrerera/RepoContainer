@@ -122,6 +122,11 @@ cache Docker tetap tersimpan (bersihkan dengan `docker builder prune` bila perlu
 - **Perbaikan AI yang tidak mengubah apa pun**: jika AI menulis catatan perbaikan tetapi isi file yang
   dikembalikan identik, AI diminta ulang sekali. Jika tetap identik, validasi berhenti dengan pesan jelas,
   tanpa membangun ulang hal yang sama. Log menampilkan file mana yang benar-benar diubah AI.
+- **Gangguan jaringan saat build**: jika bagian akhir log build menunjukkan gangguan jaringan (unduhan PyPI/npm
+  timeout, `ECONNRESET`, DNS gagal, registry 502/503/504/429), build yang sama diulang otomatis sekali setelah
+  5 detik, tanpa memakai jatah perbaikan AI. Layer yang sudah selesai diambil dari cache. Pengulangan ditandai
+  "(diulang setelah gangguan jaringan)" di daftar build. Jika gagal lagi, baru log dikirim ke AI. Build yang
+  melebihi `BUILD_TIMEOUT` tidak diulang.
 - **Base path**: jika situs disajikan di sub-path (mis. `/` dialihkan ke `/nama-repo/`), link **Buka aplikasi**
   dan alamat di `DOCKER.md` langsung menuju path itu.
 - Database dimulai kosong; migrasi berjalan jika konfigurasi hasil generate menjalankannya (AI diminta
