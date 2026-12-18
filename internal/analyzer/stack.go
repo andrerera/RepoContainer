@@ -265,6 +265,9 @@ func stackFor(a *Analysis, files map[string]bool, best int) Stack {
 			st.Info["goMains"] = strconv.Itoa(mains)
 		}
 		st.BuildTool = "go"
+		if st.Port == 0 {
+			st.Info["portGuess"] = "true" // port bawaan, boleh ditimpa port dari kode
+		}
 		setPort(8080)
 	case "java":
 		st.Version = defaultStr(main.Info["javaVersion"], "21")

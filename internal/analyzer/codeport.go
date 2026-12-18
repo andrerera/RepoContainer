@@ -62,6 +62,7 @@ func applyCodePorts(ctx context.Context, c *repo.Client, r *repo.Repo, a *Analys
 		}
 		st.Port = port
 		st.Info["portFrom"] = file
+		delete(st.Info, "portGuess")
 		st.Evidence = append(st.Evidence, "Port "+strconv.Itoa(port)+" dibaca dari "+file)
 		if host == "localhost" || host == "127.0.0.1" || host == "[::1]" {
 			a.Warnings = append(a.Warnings, file+" listen di "+host+":"+strconv.Itoa(port)+

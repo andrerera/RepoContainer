@@ -119,6 +119,15 @@ Requirements:
   * code.port is the port the app really listens on: EXPOSE it and map it in compose.
   * code.envVars are the exact environment variable names the code reads: set THESE names in compose /
     .env.example (do not invent other names such as MONGODB_URI when the code reads DBUSER/DBPASS).
+    Never add guessed aliases (MONGO_HOST, DB_PASS, JWT_SECRET, …) next to them: only names in code.envVars
+    are read. A variable whose code.envDefaults value is empty or unusable in a container (e.g. a connection
+    URI) MUST be set, e.g. MONGODB_URI=mongodb://user:pass@mongodb:27017/?authSource=admin.
+  * code.envDefaults are the values the code falls back to when a variable is unset. A default pointing at
+    localhost/127.0.0.1 for a database/cache host is wrong inside a container: set that variable to the service name.
+  * code.listens are servers whose listen address comes from env vars. If hostEnv's default is localhost,
+    127.0.0.1 or empty, set hostEnv=0.0.0.0 in compose, otherwise the server is unreachable from outside the
+    container. The port is portEnv (default port): EXPOSE and map every listed port, and keep stack.port as the
+    main one. If you set portEnv explicitly, use the same value in EXPOSE, ports and the healthcheck.
   * code.hosts are hostnames hard-coded in connection URLs (e.g. "mongodb://…@mongo:27017" → host "mongo"):
     the backing service in docker-compose.yml MUST be named exactly that host, because the code cannot be changed.
   * code.mainRun means a Python file starts its own server inside if __name__ == "__main__" (stack.startCommand

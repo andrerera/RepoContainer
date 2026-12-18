@@ -19,6 +19,10 @@ type CodeFacts struct {
 	Files    []string  `json:"files"`              // file yang dibaca
 	Port     int       `json:"port,omitempty"`     // port listen yang tertulis di kode
 	EnvVars  []string  `json:"envVars,omitempty"`  // nama env yang dibaca kode
+	// EnvDefaults: nilai bawaan yang dipakai kode bila env kosong, mis. APP_HOST → "localhost".
+	EnvDefaults map[string]string `json:"envDefaults,omitempty"`
+	// Listens: server yang alamat listen-nya diambil dari env (app.Listen(GetEnv("APP_HOST")+":"+GetEnv("APP_PORT"))).
+	Listens []Listen `json:"listens,omitempty"`
 	Hosts    []HostRef `json:"hosts,omitempty"`    // host di URL koneksi yang di-hardcode
 	App      string    `json:"app,omitempty"`      // objek aplikasi web, mis. "app/routes.py: app = Flask(...)"
 	MainRun  *MainRun  `json:"mainRun,omitempty"`  // server dijalankan dari blok if __name__ == "__main__"
@@ -111,6 +115,15 @@ type MainRun struct {
 	Setup []string `json:"setup,omitempty"`
 }
 
+// Listen: satu server yang host/port listen-nya dibaca dari env beserta default-nya.
+type Listen struct {
+	File        string `json:"file"`
+	HostEnv     string `json:"hostEnv,omitempty"`
+	HostDefault string `json:"hostDefault,omitempty"`
+	PortEnv     string `json:"portEnv,omitempty"`
+	Port        int    `json:"port,omitempty"` // port default bila PortEnv kosong
+}
+
 // HostRef: kode menghubungi host ini (mis. mongodb://…@mongo:27017 → mongo).
 type HostRef struct {
 	Scheme string `json:"scheme"`
@@ -144,6 +157,17 @@ var (
 		regexp.MustCompile(`ENV(?:\.fetch\(|\[)\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]`),
 		regexp.MustCompile(`\bgetenv\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]`),
 	}
+	// Fungsi pembungkus env buatan repo, mis. env.GetEnv("APP_HOST", "localhost"), getEnv('PORT', '3000'),
+	// config.MustGetEnv("DB_URL"), EnvOr("X", "d"). Kunci harus HURUF_BESAR agar panggilan lain tidak ikut
+	// terbaca. Grup 2 = nilai default (literal string) bila ada.
+	envWrapperRe = regexp.MustCompile(`\b(?:[A-Za-z_]\w*\.)?(?:[Gg]et_?[Ee]nv\w*|[Mm]ust_?[Gg]et_?[Ee]nv\w*|[Ee]nv_?[Oo]r\w*)\(\s*["']([A-Z][A-Z0-9_]*)["'](?:\s*,\s*(?:default\s*=\s*)?["']([^"']*)["'])?`)
+	// Default lewat sintaks bahasa: os.environ.get("X", "d") (Python), process.env.X || "d" (Node).
+	envDefaultRes = []*regexp.Regexp{
+		regexp.MustCompile(`os\.environ\.get\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*,\s*['"]([^'"]*)['"]`),
+		regexp.MustCompile(`process\.env\.([A-Za-z_][A-Za-z0-9_]*)\s*(?:\|\||\?\?)\s*['"]?([\w.:/-]+)['"]?`),
+	}
+	// Baris yang menjalankan server: app.Listen(…), http.ListenAndServe(…), r.Run(…), e.Start(…), app.listen(…), app.run(…).
+	listenCallRe = regexp.MustCompile(`\.(?:Run|RunTLS|ListenAndServe|ListenAndServeTLS|Listen|Start|listen|run)\(`)
 	// Placeholder env Spring di application.yml/properties: ${DB_URL:default}.
 	springEnvRe = regexp.MustCompile(`\$\{([A-Z_][A-Z0-9_]*)(?::[^}]*)?\}`)
 	// Objek app langsung (Flask(__name__)) atau lewat app factory (app = create_app()).
@@ -254,6 +278,56 @@ func pickCodeFiles(st *Stack, files map[string]bool) []string {
 	return out
 }
 
+const (
+	maxEnvScanFiles = 16
+	maxEnvScanBytes = 64 << 10
+)
+
+// pickEnvScanFiles memilih file kode lain (selain chosen) untuk dipindai env-nya saja:
+// yang paling dangkal dulu, tanpa test/vendor. Dibaca lewat raw file (tidak memakai kuota API).
+func pickEnvScanFiles(st *Stack, files map[string]bool, chosen []string) []string {
+	exts := codeExts[st.Runtime]
+	if st.Runtime == "java" {
+		exts = []string{".java", ".kt"}
+	}
+	skip := map[string]bool{}
+	for _, p := range chosen {
+		skip[p] = true
+	}
+	prefix := ""
+	if st.AppDir != "" {
+		prefix = st.AppDir + "/"
+	}
+	var cands []string
+	for p := range files {
+		if skip[p] || !strings.HasPrefix(p, prefix) {
+			continue
+		}
+		rel := strings.TrimPrefix(p, prefix)
+		if strings.Count(rel, "/") > 4 || isTestOrVendor(rel) {
+			continue
+		}
+		ext := strings.ToLower(path.Ext(p))
+		for _, e := range exts {
+			if ext == e && !strings.HasSuffix(p, ".d.ts") && !strings.Contains(p, ".min.") {
+				cands = append(cands, p)
+				break
+			}
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		di, dj := strings.Count(cands[i], "/"), strings.Count(cands[j], "/")
+		if di != dj {
+			return di < dj
+		}
+		return cands[i] < cands[j]
+	})
+	if len(cands) > maxEnvScanFiles {
+		cands = cands[:maxEnvScanFiles]
+	}
+	return cands
+}
+
 func isTestOrVendor(rel string) bool {
 	for _, seg := range strings.Split(strings.ToLower(rel), "/") {
 		switch seg {
@@ -333,18 +407,8 @@ func extractFacts(cf *CodeFacts, runtime, file, src string, envSeen map[string]b
 				}
 			}
 		}
-		res := envReadRes
-		if runtime == "java" {
-			res = append(append([]*regexp.Regexp{}, envReadRes...), springEnvRe)
-		}
-		for _, re := range res {
-			for _, m := range re.FindAllStringSubmatch(t, -1) {
-				relevant = true
-				if !envSeen[m[1]] {
-					envSeen[m[1]] = true
-					cf.EnvVars = append(cf.EnvVars, m[1])
-				}
-			}
+		if scanEnvLine(cf, runtime, file, t, envSeen) {
+			relevant = true
 		}
 		readsEnv := relevant
 		for _, m := range connURLRe.FindAllStringSubmatch(t, -1) {
@@ -377,6 +441,91 @@ func extractFacts(cf *CodeFacts, runtime, file, src string, envSeen map[string]b
 			}
 		}
 		if relevant && len(cf.Snippets) < maxCodeSnippets {
+			if len(t) > 200 {
+				t = t[:200] + "…"
+			}
+			cf.Snippets = append(cf.Snippets, file+":"+strconv.Itoa(i+1)+": "+t)
+		}
+	}
+}
+
+const (
+	maxEnvDefaultLen = 120
+	maxListens       = 6
+)
+
+// scanEnvLine mencatat env yang dibaca satu baris kode (nama, default, dan alamat listen
+// yang diambil dari env). Mengembalikan true jika baris itu membaca env.
+func scanEnvLine(cf *CodeFacts, runtime, file, t string, envSeen map[string]bool) bool {
+	found := false
+	add := func(name string) {
+		found = true
+		if !envSeen[name] {
+			envSeen[name] = true
+			cf.EnvVars = append(cf.EnvVars, name)
+		}
+	}
+	setDefault := func(name, def string) {
+		if def == "" || len(def) > maxEnvDefaultLen {
+			return
+		}
+		if cf.EnvDefaults == nil {
+			cf.EnvDefaults = map[string]string{}
+		}
+		if _, ok := cf.EnvDefaults[name]; !ok {
+			cf.EnvDefaults[name] = def
+		}
+	}
+	res := envReadRes
+	if runtime == "java" {
+		res = append(append([]*regexp.Regexp{}, envReadRes...), springEnvRe)
+	}
+	for _, re := range res {
+		for _, m := range re.FindAllStringSubmatch(t, -1) {
+			add(m[1])
+		}
+	}
+	wrapped := envWrapperRe.FindAllStringSubmatch(t, -1)
+	for _, m := range wrapped {
+		add(m[1])
+		setDefault(m[1], m[2])
+	}
+	for _, re := range envDefaultRes {
+		for _, m := range re.FindAllStringSubmatch(t, -1) {
+			add(m[1])
+			setDefault(m[1], m[2])
+		}
+	}
+	if len(wrapped) > 0 && listenCallRe.MatchString(t) && len(cf.Listens) < maxListens {
+		l := Listen{File: file}
+		for _, m := range wrapped {
+			switch name := m[1]; {
+			case strings.Contains(name, "PORT") && l.PortEnv == "":
+				l.PortEnv = name
+				if p, err := strconv.Atoi(m[2]); err == nil && p > 0 && p <= 65535 {
+					l.Port = p
+				}
+			case (strings.Contains(name, "HOST") || strings.Contains(name, "ADDR") || strings.Contains(name, "BIND")) && l.HostEnv == "":
+				l.HostEnv, l.HostDefault = name, m[2]
+			}
+		}
+		if l.PortEnv != "" || l.HostEnv != "" {
+			cf.Listens = append(cf.Listens, l)
+		}
+	}
+	return found
+}
+
+// extractEnvFacts: pemindaian ringan untuk file tambahan, hanya env & alamat listen.
+// Repo yang membaca env lewat fungsi pembungkus sering memanggilnya di banyak file
+// (setup database, server websocket, JWT) di luar file yang dibaca extractFacts.
+func extractEnvFacts(cf *CodeFacts, runtime, file, src string, envSeen map[string]bool) {
+	for i, line := range strings.Split(src, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "//") || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "*") {
+			continue
+		}
+		if scanEnvLine(cf, runtime, file, t, envSeen) && len(cf.Snippets) < maxCodeSnippets {
 			if len(t) > 200 {
 				t = t[:200] + "…"
 			}
@@ -433,13 +582,19 @@ func applyCodeFacts(ctx context.Context, c *repo.Client, r *repo.Repo, a *Analys
 		wg.Add(1)
 		go func(st *Stack, paths []string) {
 			defer wg.Done()
-			srcs := make([]string, len(paths))
+			extra := pickEnvScanFiles(st, files, paths)
+			all := append(append([]string{}, paths...), extra...)
+			srcs := make([]string, len(all))
 			var fw sync.WaitGroup
-			for i, p := range paths {
+			for i, p := range all {
 				fw.Add(1)
 				go func(i int, p string) {
 					defer fw.Done()
-					if s, err := c.ReadFile(ctx, r, p, maxCodeBytes); err == nil {
+					limit := int64(maxCodeBytes)
+					if i >= len(paths) {
+						limit = maxEnvScanBytes
+					}
+					if s, err := c.ReadFile(ctx, r, p, limit); err == nil {
 						srcs[i] = s
 					}
 				}(i, p)
@@ -447,12 +602,17 @@ func applyCodeFacts(ctx context.Context, c *repo.Client, r *repo.Repo, a *Analys
 			fw.Wait()
 			cf := &CodeFacts{}
 			seen := map[string]bool{}
-			for i, p := range paths {
+			for i, p := range all {
 				if srcs[i] == "" {
 					continue
 				}
-				cf.Files = append(cf.Files, p)
-				extractFacts(cf, st.Runtime, p, srcs[i], seen)
+				n := len(cf.EnvVars) + len(cf.Listens)
+				if i < len(paths) {
+					extractFacts(cf, st.Runtime, p, srcs[i], seen)
+					cf.Files = append(cf.Files, p)
+				} else if extractEnvFacts(cf, st.Runtime, p, srcs[i], seen); len(cf.EnvVars)+len(cf.Listens) > n {
+					cf.Files = append(cf.Files, p) // file tambahan dicantumkan hanya jika menambah fakta env
+				}
 			}
 			if len(cf.Files) == 0 {
 				return
@@ -475,6 +635,7 @@ func applyCodeFacts(ctx context.Context, c *repo.Client, r *repo.Repo, a *Analys
 			st.Evidence = append(st.Evidence, "Port "+strconv.Itoa(cf.Port)+" dibaca dari kode")
 			delete(st.Info, "portGuess")
 		}
+		applyListens(st, cf, a)
 		if len(cf.EnvVars) > 0 {
 			st.Evidence = append(st.Evidence, "Kode membaca env: "+strings.Join(cf.EnvVars, ", "))
 		}
@@ -484,6 +645,62 @@ func applyCodeFacts(ctx context.Context, c *repo.Client, r *repo.Repo, a *Analys
 				continue
 			}
 			st.Evidence = append(st.Evidence, h.File+" menghubungi "+h.Scheme+" di host \""+h.Host+"\" (hardcode) → nama service compose harus \""+h.Host+"\"")
+		}
+	}
+}
+
+// applyListens memakai alamat listen yang diambil dari env:
+//   - port: default di kode menggantikan port tebakan (mis. Go 8080 → APP_PORT default 4000).
+//     Server utama = yang ada di file entrypoint, selain itu yang pertama ditemukan;
+//   - host: default localhost/127.0.0.1 membuat server tidak terjangkau dari luar container,
+//     jadi env host-nya wajib diisi 0.0.0.0.
+func applyListens(st *Stack, cf *CodeFacts, a *Analysis) {
+	if len(cf.Listens) == 0 {
+		return
+	}
+	main := cf.Listens[0]
+	for _, l := range cf.Listens {
+		if l.File == path.Join(st.AppDir, st.Entrypoint, "main.go") {
+			main = l
+			break
+		}
+	}
+	if main.Port > 0 && st.Info["portFrom"] == "" && st.Info["portGuess"] == "true" && main.Port != st.Port {
+		st.Port = main.Port
+		st.Info["portFrom"] = main.File
+		delete(st.Info, "portGuess")
+		st.Evidence = append(st.Evidence, "Port "+strconv.Itoa(main.Port)+" = default "+main.PortEnv+" di "+main.File)
+	}
+	hostWarned := map[string]bool{}
+	for _, l := range cf.Listens {
+		desc := l.File + " listen di "
+		if l.HostEnv != "" {
+			desc += l.HostEnv + " (default \"" + l.HostDefault + "\")"
+		} else {
+			desc += "semua interface"
+		}
+		if l.PortEnv != "" {
+			desc += ", port " + l.PortEnv
+			if l.Port > 0 {
+				desc += " (default " + strconv.Itoa(l.Port) + ")"
+			}
+		}
+		st.Evidence = append(st.Evidence, desc)
+		if l.HostEnv != "" && !hostWarned[l.HostEnv] && (l.HostDefault == "" || l.HostDefault == "localhost" || l.HostDefault == "127.0.0.1" || l.HostDefault == "::1") {
+			hostWarned[l.HostEnv] = true
+			a.Warnings = append(a.Warnings, l.File+" listen di alamat dari env "+l.HostEnv+" yang default-nya \""+
+				defaultStr(l.HostDefault, "kosong")+"\", sehingga tidak bisa diakses dari luar container. Isi "+l.HostEnv+"=0.0.0.0 di compose/.env.")
+		}
+	}
+	if len(cf.Listens) > 1 {
+		var ports []string
+		for _, l := range cf.Listens {
+			if l.Port > 0 {
+				ports = append(ports, l.PortEnv+"="+strconv.Itoa(l.Port))
+			}
+		}
+		if len(ports) > 1 {
+			st.Evidence = append(st.Evidence, "Aplikasi menjalankan beberapa server: "+strings.Join(ports, ", ")+" — semuanya perlu di-EXPOSE")
 		}
 	}
 }

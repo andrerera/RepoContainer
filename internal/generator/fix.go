@@ -60,6 +60,10 @@ repository source with them. Some builds FAILED. Read the build logs carefully, 
   are what the code connects to. If stack.code.hosts lists that host, it is hard-coded: rename the compose
   service to exactly that host instead of adding more environment variables. Use only the variable names in
   stack.code.envVars.
+- The app does not respond / connection refused / "Aplikasi tidak merespons": check stack.code.listens. A
+  hostEnv with default localhost or empty must be set to 0.0.0.0, and the mapped/EXPOSEd port must be the one
+  portEnv resolves to (its default unless you set it). An app that crashes on start ("error parsing uri",
+  "Access denied", empty DSN) usually reads an env var from stack.code.envVars that compose never set.
 - "dependency failed to start: container … is unhealthy" with a service marked UNHEALTHY in the log means
   its healthcheck command fails even though the service may be running fine: read "Output healthcheck"
   (e.g. "executable file not found" → that command does not exist in this image tag; use one that does,

@@ -15,6 +15,11 @@ Sistem berbasis web yang menerima URL repositori publik **GitHub/GitLab**, lalu:
    **fakta dari kode**: port listen, nama env yang dibaca (`process.env.X`, `os.getenv`, `System.getenv`, …),
    dan host yang di-hardcode di URL koneksi (mis. `mongodb://…@mongo:27017` → service compose wajib bernama
    `mongo`). Fakta ini dikirim ke AI sebagai `stack.code` dan diperlakukan sebagai acuan.
+   Env yang dibaca lewat fungsi pembungkus buatan repo (`env.GetEnv("APP_HOST", "localhost")`,
+   `getEnv('PORT', '3000')`, `MustGetEnv("DB_URL")`, …) juga dikenali, beserta nilai default-nya. Karena
+   pembungkus seperti ini biasa dipanggil di banyak file, hingga 16 file kode lain ikut dipindai khusus untuk
+   env. Server yang alamat listen-nya diambil dari env dicatat (`code.listens`): port default-nya dipakai
+   sebagai port aplikasi, dan host yang default-nya `localhost` memunculkan peringatan agar diisi `0.0.0.0`.
    Untuk Python juga dibaca:
    - objek aplikasi, termasuk *app factory* seperti `app = create_app()`;
    - perintah server di skrip start repo (`boot.sh`, `start.sh`, `entrypoint.sh`, `Procfile`, …), misalnya
