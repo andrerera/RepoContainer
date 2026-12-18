@@ -127,6 +127,20 @@ cache Docker tetap tersimpan (bersihkan dengan `docker builder prune` bila perlu
   5 detik, tanpa memakai jatah perbaikan AI. Layer yang sudah selesai diambil dari cache. Pengulangan ditandai
   "(diulang setelah gangguan jaringan)" di daftar build. Jika gagal lagi, baru log dikirim ke AI. Build yang
   melebihi `BUILD_TIMEOUT` tidak diulang.
+- **Alamat localhost yang di-hardcode**: demo biasanya memakai port host acak. Masalahnya, banyak repo memanggil
+  backend dari halaman lewat alamat tetap, mis. `XMLHttpRequest` ke `http://localhost:10001/register`. Di port
+  acak, halaman tampil tetapi form/API-nya diam saja. Karena itu RepoContainer mencari alamat
+  `http://localhost:PORT` / `127.0.0.1:PORT` di kode yang berjalan di browser:
+  - yang diperiksa: HTML/template, komponen `.vue/.svelte/.jsx/.tsx`, JS/TS frontend, dan env publik seperti
+    `VITE_*`, `REACT_APP_*`, `NEXT_PUBLIC_*`;
+  - yang dilewati: file backend (Express/`listen`), file tes/konfigurasi, komentar, `console.log`, dan
+    `node_modules`.
+
+  Jika port itu milik salah satu service (port container sama, atau compose memetakan port host itu) dan masih
+  kosong di host, demo dipasang di port yang sama (`127.0.0.1:10001:10001`). Hasil uji jalan dan `DOCKER.md`
+  menyebut file dan barisnya, serta menyarankan path relatif. Jika port sedang dipakai (container lain atau
+  program di luar Docker), atau `RUN_PUBLIC_HOST` bukan localhost, demo tetap memakai port acak dengan
+  peringatan bahwa fitur itu tidak akan jalan.
 - **Base path**: jika situs disajikan di sub-path (mis. `/` dialihkan ke `/nama-repo/`), link **Buka aplikasi**
   dan alamat di `DOCKER.md` langsung menuju path itu.
 - Database dimulai kosong; migrasi berjalan jika konfigurasi hasil generate menjalankannya (AI diminta

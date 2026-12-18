@@ -122,7 +122,20 @@ func (v *Validator) runApp(ctx context.Context, src string, b BuildResult, docke
 			res.Notes = append(res.Notes, envNote(len(env), filled))
 		}
 	}
-	args = append(args, "-e", "PORT="+port, "-p", "127.0.0.1::"+port)
+	// Alamat localhost:PORT yang di-hardcode di frontend: pasang demo di port host yang sama.
+	bind := "127.0.0.1::" + port
+	pinned := ""
+	var pinNotes []string
+	if refs := findLocalRefs(src); len(refs) > 0 {
+		fixed, notes := v.choosePins(planPortPins(refs, []pinTarget{{ContainerPort: port}}),
+			func(string) string { return "container demo" })
+		pinNotes = notes
+		if hp := fixed[""]; hp != "" {
+			pinned, bind = hp, "127.0.0.1:"+hp+":"+port
+		}
+	}
+	args = append(args, "-e", "PORT="+port, "-p", bind)
+	bindIdx := len(args) - 1
 	network := v.network()
 	if network != "" {
 		args = append(args, "--network", network)
@@ -130,14 +143,27 @@ func (v *Validator) runApp(ctx context.Context, src string, b BuildResult, docke
 	args = append(args, b.image)
 
 	emit(Event{Type: "status", Message: "Menjalankan container…", Detail: fmt.Sprintf("docker run · port %s · batas 1 GB RAM / 2 CPU", port)})
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Env = cleanCmdEnv(nil)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	dockerRun := func() (string, error) {
+		cmd := exec.CommandContext(ctx, "docker", args...)
+		cmd.Env = cleanCmdEnv(nil)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	out, err := dockerRun()
+	if err != nil && pinned != "" && portBindError(out) && ctx.Err() == nil {
+		// Port tetap dipakai program di luar Docker: ulang dengan port acak.
+		exec.Command("docker", "rm", "-f", name).Run()
+		args[bindIdx] = "127.0.0.1::" + port
+		pinNotes = replacePinNote(pinNotes, pinned)
+		out, err = dockerRun()
+	}
+	if err != nil {
 		exec.Command("docker", "rm", "-f", name).Run()
 		removeImage(b.image)
-		res.Error = "docker run gagal: " + lastLine(string(out))
+		res.Error = "docker run gagal: " + lastLine(out)
 		return res
 	}
+	res.Notes = append(res.Notes, pinNotes...)
 	res.Container = name
 	v.track(&runInfo{name: name, images: []string{b.image}, started: time.Now()})
 

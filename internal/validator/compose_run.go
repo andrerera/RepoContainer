@@ -220,10 +220,25 @@ func (v *Validator) runCompose(ctx context.Context, src string, plan *composePla
 		}
 	}
 
-	// 3. File override.
-	override := composeOverride(plan, kept, ports, appEnv, baked)
+	// 3. Alamat localhost:PORT yang di-hardcode di frontend: service pemilik port itu dipasang
+	//    di port host yang sama (jika kosong), bukan port acak.
+	fixedPorts := map[string]string{}
+	var pinNotes []string
+	if refs := findLocalRefs(src); len(refs) > 0 {
+		var targets []pinTarget
+		for _, name := range orderServices(plan, primaryDF, built) {
+			targets = append(targets, pinTarget{Name: name, ContainerPort: ports[name],
+				HostPorts: composeHostPorts(serviceBlock(plan.content, name))})
+		}
+		fixedPorts, pinNotes = v.choosePins(planPortPins(refs, targets), func(s string) string { return "service " + s })
+	}
+
+	// 4. File override.
 	overridePath := filepath.Join(src, ".rc-run.override.yml")
-	if err := os.WriteFile(overridePath, []byte(override), 0o644); err != nil {
+	writeOverride := func() error {
+		return os.WriteFile(overridePath, []byte(composeOverrideFixed(plan, kept, ports, fixedPorts, appEnv, baked)), 0o644)
+	}
+	if err := writeOverride(); err != nil {
 		return fail("Gagal menulis override compose: " + err.Error())
 	}
 
@@ -239,10 +254,28 @@ func (v *Validator) runCompose(ctx context.Context, src string, plan *composePla
 	args = append(args, built...)
 	upCtx, cancel := context.WithTimeout(ctx, v.cfg.BuildTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(upCtx, "docker", args...)
-	cmd.Dir = src
-	cmd.Env = cleanCmdEnv(fills) // tanpa rahasia RepoContainer
-	out := runStreaming(cmd, func(l string) { emit(Event{Type: "log", Line: "[compose] " + l}) })
+	composeUp := func() (*exec.Cmd, string) {
+		cmd := exec.CommandContext(upCtx, "docker", args...)
+		cmd.Dir = src
+		cmd.Env = cleanCmdEnv(fills) // tanpa rahasia RepoContainer
+		out := runStreaming(cmd, func(l string) { emit(Event{Type: "log", Line: "[compose] " + l}) })
+		return cmd, out
+	}
+	cmd, out := composeUp()
+	if len(fixedPorts) > 0 && upCtx.Err() == nil && (cmd.ProcessState == nil || !cmd.ProcessState.Success()) && portBindError(out) {
+		// Port tetap dipakai program di luar Docker: ulang dengan port acak. compose up membuat
+		// ulang container yang konfigurasinya berubah; service lain yang sudah jalan dibiarkan.
+		for svc, p := range fixedPorts {
+			pinNotes = replacePinNote(pinNotes, p)
+			delete(fixedPorts, svc)
+		}
+		emit(Event{Type: "log", Line: "[compose] port tetap sedang dipakai program lain; dicoba ulang dengan port acak"})
+		if err := writeOverride(); err != nil {
+			return fail("Gagal menulis override compose: " + err.Error())
+		}
+		cmd, out = composeUp()
+	}
+	res.Notes = append(res.Notes, pinNotes...)
 	if upCtx.Err() == context.DeadlineExceeded {
 		return fail(fmt.Sprintf("docker compose up melebihi batas waktu %s.", v.cfg.BuildTimeout))
 	}
@@ -252,10 +285,10 @@ func (v *Validator) runCompose(ctx context.Context, src string, plan *composePla
 		return fail("docker compose up gagal: " + composeError(out))
 	}
 
-	// 4. Sambungkan RepoContainer ke jaringan project agar service bisa diuji langsung.
+	// 5. Sambungkan RepoContainer ke jaringan project agar service bisa diuji langsung.
 	self := selfContainer()
 
-	// 5. Uji HTTP setiap service yang di-build (service utama lebih dulu).
+	// 6. Uji HTTP setiap service yang di-build (service utama lebih dulu).
 	order := orderServices(plan, primaryDF, built)
 	start := time.Now()
 	for _, name := range order {
@@ -421,6 +454,12 @@ func markStopped(svcs []ServiceResult) []ServiceResult {
 // (relatif project directory) yang disuntikkan sebagai env_file; prioritasnya di bawah
 // "environment" milik compose.
 func composeOverride(plan *composePlan, kept map[string]BuildResult, ports, appEnv map[string]string, baked map[string]bakedSvc) string {
+	return composeOverrideFixed(plan, kept, ports, nil, appEnv, baked)
+}
+
+// composeOverrideFixed: seperti composeOverride, tetapi service di fixed dipasang di port host
+// tetap (alamat localhost:PORT di-hardcode di frontend), bukan port acak.
+func composeOverrideFixed(plan *composePlan, kept map[string]BuildResult, ports, fixed, appEnv map[string]string, baked map[string]bakedSvc) string {
 	var b strings.Builder
 	b.WriteString("# Dibuat otomatis oleh RepoContainer untuk uji jalan.\nservices:\n")
 	for _, s := range plan.services {
@@ -432,7 +471,7 @@ func composeOverride(plan *composePlan, kept map[string]BuildResult, ports, appE
 				fmt.Fprintf(&b, "    env_file:\n      - %s\n", strconv.Quote(f))
 			}
 			if p := ports[s.Name]; p != "" {
-				fmt.Fprintf(&b, "    ports: !override\n      - \"127.0.0.1::%s\"\n", p)
+				fmt.Fprintf(&b, "    ports: !override\n      - \"127.0.0.1:%s:%s\"\n", fixed[s.Name], p)
 			} else {
 				b.WriteString("    ports: !reset []\n")
 			}
