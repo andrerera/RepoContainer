@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -49,16 +50,53 @@ type Client struct {
 	// GitLabHosts adalah daftar host GitLab yang diizinkan (selain gitlab.com),
 	// misalnya GitLab self-hosted milik kampus/kantor.
 	GitLabHosts []string
+	// AttemptTimeout: batas waktu satu percobaan GET. Tiga percobaan + jeda harus muat dalam
+	// batas waktu analisis (90 dtk), jadi satu permintaan yang menggantung tidak menghabiskannya.
+	AttemptTimeout time.Duration
+
+	mu sync.Mutex // melindungi penggantian Transport
 }
 
 // NewClient membuat klien dengan timeout bawaan.
 func NewClient(githubToken, gitlabToken string, gitlabHosts []string) *Client {
 	return &Client{
-		HTTP:        &http.Client{Timeout: 30 * time.Second},
-		GitHubToken: githubToken,
-		GitLabToken: gitlabToken,
-		GitLabHosts: gitlabHosts,
+		HTTP:           &http.Client{Transport: newTransport()},
+		GitHubToken:    githubToken,
+		GitLabToken:    gitlabToken,
+		GitLabHosts:    gitlabHosts,
+		AttemptTimeout: 20 * time.Second,
 	}
+}
+
+func newTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.ResponseHeaderTimeout = 20 * time.Second
+	t.IdleConnTimeout = 30 * time.Second // koneksi menganggur jangan disimpan lama (NAT/Docker bisa memutusnya diam-diam)
+	return t
+}
+
+// resetConnections membuang semua koneksi yang tersimpan dan memakai Transport baru.
+//
+// Klien HTTP/2 memakai SATU koneksi untuk semua permintaan ke host yang sama. Jika koneksi
+// itu mati diam-diam (paket tidak pernah dibalas, mis. setelah jaringan/NAT Docker berubah),
+// setiap permintaan berikutnya, termasuk percobaan ulang, menggantung di koneksi yang sama
+// sampai timeout, sehingga analisis gagal "context deadline exceeded" walau GitHub sehat.
+// Setelah sebuah percobaan gagal karena jaringan, percobaan berikutnya harus membuka
+// koneksi baru.
+func (c *Client) resetConnections() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if old, ok := c.HTTP.Transport.(*http.Transport); ok {
+		old.CloseIdleConnections()
+	}
+	c.HTTP = &http.Client{Transport: newTransport(), Timeout: c.HTTP.Timeout}
+}
+
+// httpClient: klien saat ini (bisa diganti resetConnections dari goroutine lain).
+func (c *Client) httpClient() *http.Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.HTTP
 }
 
 // ErrUnsupportedHost dikembalikan jika URL bukan GitHub/GitLab yang diizinkan.
@@ -309,33 +347,83 @@ func (c *Client) get(ctx context.Context, u string, headers map[string]string) (
 			case <-time.After(time.Duration(i) * 2 * time.Second):
 			}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		// Batas waktu per percobaan (termasuk membaca body): berlaku sampai body ditutup.
+		actx, cancel := context.WithTimeout(ctx, c.attemptTimeout())
+		req, err := http.NewRequestWithContext(actx, http.MethodGet, u, nil)
 		if err != nil {
+			cancel()
 			return nil, err
 		}
 		req.Header.Set("User-Agent", "RepoContainer/1.0")
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
-		resp, err := c.HTTP.Do(req)
+		resp, err := c.httpClient().Do(req)
 		if err != nil {
+			cancel()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			// Timeout/koneksi putus: koneksi yang dipakai kemungkinan mati. Percobaan
+			// berikutnya harus membuka koneksi baru, bukan memakai ulang yang sama.
+			c.resetConnections()
 			lastErr = err
+			if actx.Err() == context.DeadlineExceeded {
+				lastErr = fmt.Errorf("%s tidak membalas dalam %s", hostOf(u), c.attemptTimeout())
+			}
 			continue
 		}
 		switch resp.StatusCode {
 		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			if i < attempts-1 {
 				resp.Body.Close()
+				cancel()
 				lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
 				continue
 			}
 		}
+		resp.Body = &cancelBody{ReadCloser: resp.Body, cancel: cancel, onErr: c.resetConnections}
 		return resp, nil
 	}
 	return nil, lastErr
+}
+
+func (c *Client) attemptTimeout() time.Duration {
+	if c.AttemptTimeout > 0 {
+		return c.AttemptTimeout
+	}
+	return 20 * time.Second
+}
+
+// cancelBody melepas context percobaan saat body ditutup. Body yang putus/timeout di tengah
+// jalan juga menandakan koneksi bermasalah: koneksinya diganti (onErr).
+type cancelBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+	onErr  func()
+	failed bool
+}
+
+func (b *cancelBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF && !b.failed && b.onErr != nil {
+		b.failed = true
+		b.onErr()
+	}
+	return n, err
+}
+
+func (b *cancelBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
+}
+
+func hostOf(u string) string {
+	if p, err := url.Parse(u); err == nil && p.Host != "" {
+		return p.Host
+	}
+	return "server"
 }
 
 func (c *Client) getJSON(ctx context.Context, u string, headers map[string]string, out any) error {
