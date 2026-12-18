@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"repocontainer/internal/analyzer"
@@ -52,6 +53,20 @@ func escapeRef(ref string) string {
 	return strings.Join(parts, "/")
 }
 
+// sourceStallTimeout: unduhan source dianggap macet jika tidak ada data masuk selama ini.
+// Batas total (5 menit) saja tidak cukup: koneksi yang mati di tengah unduhan membuat
+// validasi menunggu sampai batas itu habis, lalu gagal tanpa percobaan ulang.
+var sourceStallTimeout = 45 * time.Second
+
+// newSourceHTTP: klien unduhan source. Setiap unduhan membuka koneksi baru
+// (DisableKeepAlives), jadi koneksi lama yang mati diam-diam tidak pernah dipakai ulang.
+func newSourceHTTP() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DisableKeepAlives = true
+	t.ResponseHeaderTimeout = 60 * time.Second
+	return &http.Client{Transport: t, Timeout: 5 * time.Minute}
+}
+
 // fetchSource mengunduh & mengekstrak source repositori ke folder sementara.
 // Symlink/hardlink dilewati dan path dibersihkan agar tidak bisa keluar dari folder tujuan.
 func (v *Validator) fetchSource(ctx context.Context, r analyzer.RepoInfo) (string, int, error) {
@@ -59,49 +74,109 @@ func (v *Validator) fetchSource(ctx context.Context, r analyzer.RepoInfo) (strin
 	if err != nil {
 		return "", 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	return v.downloadSource(ctx, u, headers)
+}
+
+// downloadSource: unduh + ekstrak, diulang sampai 3 kali (koneksi baru) untuk gangguan
+// jaringan: DNS/koneksi gagal, 5xx, atau unduhan yang macet/terputus di tengah jalan.
+func (v *Validator) downloadSource(ctx context.Context, u string, headers map[string]string) (string, int, error) {
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if attempt > 1 {
+			select {
+			case <-time.After(time.Duration((attempt-1)*2) * time.Second):
+			case <-ctx.Done():
+				return "", 0, ctx.Err()
+			}
+		}
+		dir, n, err, retry := v.downloadOnce(ctx, u, headers)
+		if err == nil {
+			return dir, n, nil
+		}
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
+		if !retry {
+			return "", 0, err
+		}
+		lastErr = err
+	}
+	return "", 0, fmt.Errorf("gagal mengunduh source (setelah 3 percobaan): %w", lastErr)
+}
+
+func (v *Validator) downloadOnce(ctx context.Context, u string, headers map[string]string) (string, int, error, bool) {
+	actx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	req, err := http.NewRequestWithContext(actx, http.MethodGet, u, nil)
 	if err != nil {
-		return "", 0, err
+		return "", 0, err, false
 	}
 	for k, val := range headers {
 		req.Header.Set(k, val)
 	}
-	// Retry untuk gangguan jaringan sesaat (DNS, koneksi terputus, 5xx).
-	var resp *http.Response
-	for attempt := 1; ; attempt++ {
-		resp, err = v.http.Do(req)
-		if err == nil && resp.StatusCode < 500 {
-			break
-		}
-		if err == nil {
-			resp.Body.Close()
-			err = fmt.Errorf("HTTP %d", resp.StatusCode)
-		}
-		if attempt == 3 || ctx.Err() != nil {
-			return "", 0, fmt.Errorf("gagal mengunduh source (setelah %d percobaan): %w", attempt, err)
-		}
-		select {
-		case <-time.After(time.Duration(attempt*2) * time.Second):
-		case <-ctx.Done():
-			return "", 0, ctx.Err()
-		}
+	client := v.http
+	if client == nil {
+		client = newSourceHTTP()
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", 0, err, true
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return "", 0, fmt.Errorf("HTTP %d", resp.StatusCode), true
+	}
 	if resp.StatusCode != http.StatusOK {
-		return "", 0, fmt.Errorf("gagal mengunduh source: HTTP %d", resp.StatusCode)
+		return "", 0, fmt.Errorf("gagal mengunduh source: HTTP %d", resp.StatusCode), false
 	}
 
 	dir, err := os.MkdirTemp("", "rc-src-*")
 	if err != nil {
-		return "", 0, err
+		return "", 0, err, false
 	}
-	n, err := extractTarGz(io.LimitReader(resp.Body, v.cfg.MaxArchiveBytes+1), dir, v.cfg.MaxArchiveBytes)
+	body := newStallReader(resp.Body, sourceStallTimeout, cancel)
+	defer body.stop()
+	n, err := extractTarGz(io.LimitReader(body, v.cfg.MaxArchiveBytes+1), dir, v.cfg.MaxArchiveBytes)
 	if err != nil {
 		os.RemoveAll(dir)
-		return "", 0, err
+		switch {
+		case body.stalled():
+			return "", 0, fmt.Errorf("unduhan source macet: tidak ada data selama %s", sourceStallTimeout), true
+		case errors.Is(err, errTooLarge), errors.Is(err, gzip.ErrHeader):
+			return "", 0, err, false // ukuran/format: mengulang tidak mengubah hasil
+		}
+		return "", 0, err, true // terputus di tengah (EOF tak terduga, koneksi reset)
 	}
-	return dir, n, nil
+	return dir, n, nil, false
 }
+
+// stallReader membatalkan unduhan jika tidak ada data masuk selama d.
+type stallReader struct {
+	r     io.Reader
+	d     time.Duration
+	t     *time.Timer
+	fired atomic.Bool
+}
+
+func newStallReader(r io.Reader, d time.Duration, cancel context.CancelFunc) *stallReader {
+	s := &stallReader{r: r, d: d}
+	s.t = time.AfterFunc(d, func() {
+		s.fired.Store(true)
+		cancel()
+	})
+	return s
+}
+
+func (s *stallReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 {
+		s.t.Reset(s.d)
+	}
+	return n, err
+}
+
+func (s *stallReader) stop()         { s.t.Stop() }
+func (s *stallReader) stalled() bool { return s.fired.Load() }
 
 func extractTarGz(r io.Reader, dest string, maxBytes int64) (int, error) {
 	gz, err := gzip.NewReader(r)

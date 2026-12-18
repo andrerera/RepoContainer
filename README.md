@@ -377,6 +377,8 @@ Akses `docker.sock` setara **root** di VM tersebut, jadi jangan buka RepoContain
 | "AI generator gagal: …" | key salah, saldo/kuota habis, atau base URL/model gateway salah. Cek `.env` dan dashboard provider |
 | Analisis gagal / rate limit GitHub | isi `GITHUB_TOKEN`. Sisa kuota terlihat di header `X-RateLimit-Remaining` dari panggilan API biasa; angka `used` dari endpoint `/rate_limit` bisa tetap 0 dan tidak bisa dijadikan patokan |
 | Analisis berhenti di "Masih memproses…" lalu `context deadline exceeded` | koneksi ke GitHub/GitLab putus diam-diam. Setiap permintaan punya batas 20 detik, lalu dicoba ulang lewat koneksi baru (maks. 3 kali, total di bawah 90 detik analisis). Jika masih gagal, pesan error menyebut host yang tidak membalas; cek jaringan/proxy/VPN |
+| Validasi lama di "Mengunduh source repositori…" | unduhan yang tidak menerima data selama 45 detik dianggap macet, lalu diulang lewat koneksi baru (maks. 3 kali). Unduhan yang terputus di tengah juga diulang. 404 dan arsip tidak valid tidak diulang |
+| Generate/perbaikan AI menggantung | setiap panggilan AI membuka koneksi baru, jadi koneksi lama yang mati tidak terpakai. Gangguan koneksi dalam 10 detik pertama (DNS, koneksi ditolak/direset sebelum ada balasan) diulang sekali. Kegagalan setelah itu tidak diulang karena AI mungkin sudah memproses dan menagih permintaannya |
 | "Validasi build tidak tersedia" | Docker Desktop belum menyala atau `docker.sock` tidak ter-mount |
 | `failed to solve … go test` saat `docker compose up --build` | ada unit test gagal. Lihat output di atasnya; image lama tetap dipakai |
 | Port 8080 sudah dipakai | ganti `ports` menjadi mis. `"8081:8080"` lalu buka http://localhost:8081 |

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -56,8 +57,31 @@ type Client struct {
 	HTTP *http.Client
 }
 
+// NewClient: setiap panggilan AI membuka koneksi baru (DisableKeepAlives). Jawaban non-stream
+// bisa butuh 1–2 menit tanpa data apa pun, jadi koneksi mati tidak bisa dibedakan dari AI yang
+// sedang berpikir; koneksi lama yang mati diam-diam (mis. setelah jaringan/NAT Docker berubah)
+// akan membuat panggilan menggantung sampai 180 dtk. Biaya koneksi baru (~0,2 dtk TLS) kecil
+// dibanding waktu jawaban AI.
 func NewClient() *Client {
-	return &Client{HTTP: &http.Client{Timeout: 180 * time.Second}}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DisableKeepAlives = true
+	return &Client{HTTP: &http.Client{Transport: t, Timeout: 180 * time.Second}}
+}
+
+// retryWindow: kegagalan koneksi dalam rentang ini sejak request dikirim (DNS, dial, TLS,
+// koneksi direset sebelum ada balasan) diulang sekali. Kegagalan setelahnya tidak diulang:
+// AI mungkin sudah memproses (dan menagih) permintaan itu.
+const retryWindow = 10 * time.Second
+
+func retryableConnErr(err error, elapsed time.Duration) bool {
+	if err == nil || elapsed > retryWindow || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return false
+	}
+	return true
 }
 
 // Usage adalah jumlah token yang dipakai (jika dikembalikan provider).
@@ -79,14 +103,27 @@ func (c *Client) ChatJSON(ctx context.Context, p Provider, msgs []Message, maxTo
 	}
 	buf, _ := json.Marshal(body)
 	url := strings.TrimRight(p.BaseURL, "/") + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(buf))
-	if err != nil {
-		return "", Usage{}, err
+	send := func() (*http.Response, time.Duration, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(buf))
+		if err != nil {
+			return nil, 0, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+p.APIKey)
+		start := time.Now()
+		resp, err := c.HTTP.Do(req)
+		return resp, time.Since(start), err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+p.APIKey)
-
-	resp, err := c.HTTP.Do(req)
+	resp, elapsed, err := send()
+	if retryableConnErr(err, elapsed) && ctx.Err() == nil {
+		// Gangguan koneksi sesaat sebelum AI sempat memproses: coba sekali lagi.
+		select {
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+			return "", Usage{}, ctx.Err()
+		}
+		resp, _, err = send()
+	}
 	if err != nil {
 		return "", Usage{}, fmt.Errorf("gagal menghubungi %s: %w", p.Label, err)
 	}

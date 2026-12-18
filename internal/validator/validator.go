@@ -74,7 +74,7 @@ func New(cfg Config) *Validator {
 	}
 	return &Validator{
 		cfg:  cfg,
-		http: &http.Client{Timeout: 5 * time.Minute},
+		http: newSourceHTTP(),
 		busy: make(chan struct{}, 1),
 		runs: runs{items: map[string]*runInfo{}},
 	}
