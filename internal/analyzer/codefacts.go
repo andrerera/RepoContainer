@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"context"
+	"fmt"
 	"path"
 	"regexp"
 	"sort"
@@ -23,6 +24,9 @@ type CodeFacts struct {
 	EnvDefaults map[string]string `json:"envDefaults,omitempty"`
 	// Listens: server yang alamat listen-nya diambil dari env (app.Listen(GetEnv("APP_HOST")+":"+GetEnv("APP_PORT"))).
 	Listens []Listen `json:"listens,omitempty"`
+	// HardHost: server dikonfigurasi listen di localhost yang tertulis langsung di kode
+	// (Hapi.server({ host: 'localhost' }), app.listen(3000, '127.0.0.1')). Env tidak bisa mengubahnya.
+	HardHost *HardHost `json:"hardHost,omitempty"`
 	Hosts    []HostRef `json:"hosts,omitempty"`    // host di URL koneksi yang di-hardcode
 	App      string    `json:"app,omitempty"`      // objek aplikasi web, mis. "app/routes.py: app = Flask(...)"
 	MainRun  *MainRun  `json:"mainRun,omitempty"`  // server dijalankan dari blok if __name__ == "__main__"
@@ -124,6 +128,14 @@ type Listen struct {
 	Port        int    `json:"port,omitempty"` // port default bila PortEnv kosong
 }
 
+// HardHost: baris kode yang mengikat server ke localhost secara literal.
+type HardHost struct {
+	File string `json:"file"`
+	Line int    `json:"line"`
+	Host string `json:"host"`
+	Code string `json:"code"` // isi baris apa adanya (tanpa spasi depan), untuk dicocokkan saat patch
+}
+
 // HostRef: kode menghubungi host ini (mis. mongodb://…@mongo:27017 → mongo).
 type HostRef struct {
 	Scheme string `json:"scheme"`
@@ -185,6 +197,13 @@ var (
 		regexp.MustCompile(`(?i)\b(?:const|let|var)\s+port\s*=\s*(?:process\.env\.PORT\s*(?:\|\||\?\?)\s*)?['"]?(\d{2,5})\b`),
 		regexp.MustCompile(`process\.env\.PORT\s*(?:\|\||\?\?)\s*['"]?(\d{2,5})\b`),
 	}
+	// Objek konfigurasi server Node yang ditulis multi-baris: Hapi.server({ port: 5000, host: 'localhost' }),
+	// fastify.listen({ port: 3000, host: '127.0.0.1' }), http.createServer(...).listen({ … }).
+	nodeServerCfgRe = regexp.MustCompile(`(?:Hapi\.[Ss]erver|\.listen|[Ff]astify)\(\s*\{`)
+	nodeCfgPortRe   = regexp.MustCompile(`\bport\s*:\s*(?:process\.env\.\w+\s*(?:\|\||\?\?)\s*)?['"]?(\d{2,5})\b`)
+	nodeCfgHostRe   = regexp.MustCompile(`\bhost\s*:\s*['"](localhost|127\.0\.0\.1)['"]`)
+	// app.listen(5000, 'localhost') / server.listen(PORT, "127.0.0.1", cb)
+	nodeListenHostRe = regexp.MustCompile(`\.listen\(\s*[\w.]+\s*,\s*['"](localhost|127\.0\.0\.1)['"]`)
 )
 
 // pickCodeFiles memilih file kode yang paling mungkin berisi konfigurasi: entrypoint,
@@ -358,6 +377,7 @@ func extractFacts(cf *CodeFacts, runtime, file, src string, envSeen map[string]b
 		return
 	}
 	inMain, mainIndent, runFound := false, -1, false
+	cfgLeft := 0 // sisa baris blok konfigurasi server Node yang sedang dibaca
 	var mr *MainRun
 	defer func() {
 		if mr != nil && runFound && cf.MainRun == nil {
@@ -430,6 +450,29 @@ func extractFacts(cf *CodeFacts, runtime, file, src string, envSeen map[string]b
 			}
 		}
 		if runtime == "node" {
+			if nodeServerCfgRe.MatchString(t) {
+				cfgLeft = 15 // baris konfigurasi server biasanya tidak lebih panjang dari ini
+			}
+			if cfgLeft > 0 {
+				cfgLeft--
+				if m := nodeCfgPortRe.FindStringSubmatch(t); m != nil {
+					relevant = true
+					if p, err := strconv.Atoi(m[1]); err == nil && p > 0 && p <= 65535 && cf.Port == 0 {
+						cf.Port = p
+					}
+				}
+				if m := nodeCfgHostRe.FindStringSubmatch(t); m != nil && cf.HardHost == nil {
+					relevant = true
+					cf.HardHost = &HardHost{File: file, Line: i + 1, Host: m[1], Code: stripLineComment(t)}
+				}
+				if strings.HasPrefix(t, "})") {
+					cfgLeft = 0
+				}
+			}
+			if m := nodeListenHostRe.FindStringSubmatch(t); m != nil && cf.HardHost == nil {
+				relevant = true
+				cf.HardHost = &HardHost{File: file, Line: i + 1, Host: m[1], Code: stripLineComment(t)}
+			}
 			relevant = relevant || strings.Contains(t, ".listen(")
 			for _, re := range nodePortRes {
 				if m := re.FindStringSubmatch(t); m != nil {
@@ -447,6 +490,13 @@ func extractFacts(cf *CodeFacts, runtime, file, src string, envSeen map[string]b
 			cf.Snippets = append(cf.Snippets, file+":"+strconv.Itoa(i+1)+": "+t)
 		}
 	}
+}
+
+var trailingCommentRe = regexp.MustCompile(`\s+//.*$`)
+
+// stripLineComment membuang komentar "// …" di akhir baris kode JS.
+func stripLineComment(s string) string {
+	return trailingCommentRe.ReplaceAllString(s, "")
 }
 
 const (
@@ -636,6 +686,9 @@ func applyCodeFacts(ctx context.Context, c *repo.Client, r *repo.Repo, a *Analys
 			delete(st.Info, "portGuess")
 		}
 		applyListens(st, cf, a)
+		if h := cf.HardHost; h != nil {
+			a.Warnings = append(a.Warnings, fmt.Sprintf("%s:%d mengikat server ke %s secara langsung di kode (%s), sehingga tidak bisa diakses dari luar container dan env tidak bisa mengubahnya. Baris ini perlu diubah ke 0.0.0.0 saat build.", h.File, h.Line, h.Host, h.Code))
+		}
 		if len(cf.EnvVars) > 0 {
 			st.Evidence = append(st.Evidence, "Kode membaca env: "+strings.Join(cf.EnvVars, ", "))
 		}

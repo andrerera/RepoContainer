@@ -48,11 +48,32 @@ func TestPortHint(t *testing.T) {
 		{"2026/12/13 13:35:41 server up on port 3000", "8080", "port 3000"},
 		{"Tomcat started on port 8080 (http) with context path '/'", "8080", ""},
 		{"2026/12/13 13:35:41 connecting to db", "8080", ""},
+		{"Server berjalan pada http://localhost:5000", "5000", "localhost:5000"},
+		{"Server berjalan pada http://localhost:5000", "3000", "port 5000"},
 	}
 	for _, c := range cases {
 		got := portHint(c.logs, c.expected)
 		if (c.want == "") != (got == "") || (c.want != "" && !strings.Contains(got, c.want)) {
 			t.Errorf("portHint(%q, %s) = %q, want mengandung %q", c.logs, c.expected, got, c.want)
+		}
+	}
+}
+
+func TestLocalOnlyListen(t *testing.T) {
+	cases := map[string]string{
+		"[nodemon] starting `node ./src/server.js`\nServer berjalan pada http://localhost:5000": "localhost:5000",
+		"INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)":            "127.0.0.1:8000",
+		"INFO:     Uvicorn running on http://0.0.0.0:8000":                                     "",
+		// Dev server: alamat lokal + alamat jaringan → listen di semua interface.
+		"  ➜  Local:   http://localhost:5173/\n  ➜  Network: http://172.18.0.2:5173/": "",
+		// Fiber menulis 127.0.0.1 di banner tetapi bind di 0.0.0.0.
+		"│ http://127.0.0.1:4000 │\n│ (bound on host 0.0.0.0 and port 4000) │": "",
+		"connecting to db at localhost:5432":                                      "",
+		"[GIN-debug] Listening and serving HTTP on :3333":                         "",
+	}
+	for logs, want := range cases {
+		if got := localOnlyListen(logs); got != want {
+			t.Errorf("localOnlyListen(%q) = %q, mau %q", logs, got, want)
 		}
 	}
 }

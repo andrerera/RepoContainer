@@ -20,6 +20,11 @@ Sistem berbasis web yang menerima URL repositori publik **GitHub/GitLab**, lalu:
    pembungkus seperti ini biasa dipanggil di banyak file, hingga 16 file kode lain ikut dipindai khusus untuk
    env. Server yang alamat listen-nya diambil dari env dicatat (`code.listens`): port default-nya dipakai
    sebagai port aplikasi, dan host yang default-nya `localhost` memunculkan peringatan agar diisi `0.0.0.0`.
+   Konfigurasi server Node yang ditulis sebagai objek (`Hapi.server({ port: 5000, host: 'localhost' })`,
+   `fastify.listen({ … })`, `app.listen(3000, '127.0.0.1')`) juga dibaca. Host `localhost` yang tertulis
+   langsung di kode (`code.hardHost`) tidak bisa diubah lewat env, jadi Dockerfile hasil generate menambal
+   baris itu menjadi `0.0.0.0` dengan `sed` saat build. Repo aslinya tidak diubah, dan tambalannya dicatat
+   di catatan hasil generate.
    Untuk Python juga dibaca:
    - objek aplikasi, termasuk *app factory* seperti `app = create_app()`;
    - perintah server di skrip start repo (`boot.sh`, `start.sh`, `entrypoint.sh`, `Procfile`, …), misalnya
@@ -382,6 +387,7 @@ Akses `docker.sock` setara **root** di VM tersebut, jadi jangan buka RepoContain
 | "AI generator gagal: …" | key salah, saldo/kuota habis, atau base URL/model gateway salah. Cek `.env` dan dashboard provider |
 | Analisis gagal / rate limit GitHub | isi `GITHUB_TOKEN`. Sisa kuota terlihat di header `X-RateLimit-Remaining` dari panggilan API biasa; angka `used` dari endpoint `/rate_limit` bisa tetap 0 dan tidak bisa dijadikan patokan |
 | Analisis berhenti di "Masih memproses…" lalu `context deadline exceeded` | koneksi ke GitHub/GitLab putus diam-diam. Setiap permintaan punya batas 20 detik, lalu dicoba ulang lewat koneksi baru (maks. 3 kali, total di bawah 90 detik analisis). Jika masih gagal, pesan error menyebut host yang tidak membalas; cek jaringan/proxy/VPN |
+| "Aplikasi hanya listen di localhost:PORT … uji dihentikan lebih awal" | log aplikasi menunjukkan server hanya listen di loopback container (mis. `Server berjalan pada http://localhost:5000`). Uji jalan dihentikan setelah sekitar 8 detik tanpa respons, tidak menunggu batas 90 detik. Jika host tertulis langsung di kode, env `HOST` tidak berpengaruh: baris kodenya perlu ditambal saat build |
 | Validasi lama di "Mengunduh source repositori…" | unduhan yang tidak menerima data selama 45 detik dianggap macet, lalu diulang lewat koneksi baru (maks. 3 kali). Unduhan yang terputus di tengah juga diulang. 404 dan arsip tidak valid tidak diulang |
 | Generate/perbaikan AI menggantung | setiap panggilan AI membuka koneksi baru, jadi koneksi lama yang mati tidak terpakai. Gangguan koneksi dalam 10 detik pertama (DNS, koneksi ditolak/direset sebelum ada balasan) diulang sekali. Kegagalan setelah itu tidak diulang karena AI mungkin sudah memproses dan menagih permintaannya |
 | "Validasi build tidak tersedia" | Docker Desktop belum menyala atau `docker.sock` tidak ter-mount |

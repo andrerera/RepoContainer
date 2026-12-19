@@ -128,6 +128,16 @@ Requirements:
     127.0.0.1 or empty, set hostEnv=0.0.0.0 in compose, otherwise the server is unreachable from outside the
     container. The port is portEnv (default port): EXPOSE and map every listed port, and keep stack.port as the
     main one. If you set portEnv explicitly, use the same value in EXPOSE, ports and the healthcheck.
+  * code.hardHost means the server binds to localhost/127.0.0.1 written literally in the source
+    (e.g. Hapi.server({ host: 'localhost' }), app.listen(5000, '127.0.0.1')). No env var or compose setting
+    can change it, so the container would be unreachable. This is the ONE case where you change source: in
+    the Dockerfile, right after the COPY that brings in hardHost.file, add a targeted sed on that file only,
+    replacing the quoted host with '0.0.0.0', e.g.
+      RUN sed -i "s/host: 'localhost'/host: '0.0.0.0'/" src/server.js && grep -q "host: '0.0.0.0'" src/server.js
+    (match the quoting used in hardHost.code; grep for the whole replaced text, not just "0.0.0.0" which may
+    already appear in a comment, so the build fails if the pattern no longer matches).
+    Put the sed in a builder stage or before USER so it can write the file. Mention the patch in "notes".
+    Do not add HOST/HOSTNAME env vars for it: they have no effect.
   * code.hosts are hostnames hard-coded in connection URLs (e.g. "mongodb://…@mongo:27017" → host "mongo"):
     the backing service in docker-compose.yml MUST be named exactly that host, because the code cannot be changed.
   * code.mainRun means a Python file starts its own server inside if __name__ == "__main__" (stack.startCommand

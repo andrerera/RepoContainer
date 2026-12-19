@@ -62,7 +62,10 @@ repository source with them. Some builds FAILED. Read the build logs carefully, 
   stack.code.envVars.
 - The app does not respond / connection refused / "Aplikasi tidak merespons": check stack.code.listens. A
   hostEnv with default localhost or empty must be set to 0.0.0.0, and the mapped/EXPOSEd port must be the one
-  portEnv resolves to (its default unless you set it). An app that crashes on start ("error parsing uri",
+  portEnv resolves to (its default unless you set it). A log line such as "running on http://localhost:5000"
+  (in any language, e.g. "berjalan pada http://localhost:5000") while the code reads no host env var means
+  the host is written in the source (see stack.code.hardHost): env vars like HOST=0.0.0.0 cannot fix it —
+  patch that line to 0.0.0.0 with a targeted sed in the Dockerfile. An app that crashes on start ("error parsing uri",
   "Access denied", empty DSN) usually reads an env var from stack.code.envVars that compose never set.
 - "dependency failed to start: container … is unhealthy" with a service marked UNHEALTHY in the log means
   its healthcheck command fails even though the service may be running fine: read "Output healthcheck"

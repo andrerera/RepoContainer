@@ -122,6 +122,60 @@ func TestEnvWrapperVariants(t *testing.T) {
 	}
 }
 
+// notes-app-back-end (Dicoding): Hapi.server({ port: 5000, host: 'localhost' }) multi-baris.
+func TestNodeHardcodedHost(t *testing.T) {
+	src := `const Hapi = require('@hapi/hapi');
+const routes = require('./routes');
+
+const init = async () => {
+  const server = Hapi.server({
+    port: 5000,
+    host: 'localhost',  // Jika ingin mengakses dari jaringan lain, gunakan '0.0.0.0'
+    routes: {
+      cors: {
+        origin: ['*'],
+      },
+    },
+  });
+
+  server.route(routes);
+  await server.start();
+};
+`
+	cf := &CodeFacts{}
+	extractFacts(cf, "node", "src/server.js", src, map[string]bool{})
+	if cf.Port != 5000 {
+		t.Errorf("port = %d, mau 5000", cf.Port)
+	}
+	h := cf.HardHost
+	if h == nil || h.File != "src/server.js" || h.Line != 7 || h.Host != "localhost" || h.Code != "host: 'localhost'," {
+		t.Fatalf("hardHost = %+v", h)
+	}
+
+	for _, c := range []struct {
+		src  string
+		port int
+		host string
+	}{
+		{"app.listen(3000, '127.0.0.1', () => {})", 3000, "127.0.0.1"},
+		{"await fastify.listen({ port: 8081, host: 'localhost' })", 8081, "localhost"},
+		{"const server = Hapi.server({\n  port: process.env.PORT || 9000,\n  host: process.env.HOST || 'localhost',\n});", 9000, ""},
+		{"const server = Hapi.server({ port: 5000, host: '0.0.0.0' });", 5000, ""},
+		// "host:" di objek lain (koneksi database) bukan alamat listen.
+		{"const db = new Pool({\n  host: 'localhost',\n  port: 5432,\n});\napp.listen(3000);", 3000, ""},
+	} {
+		cf := &CodeFacts{}
+		extractFacts(cf, "node", "a.js", c.src+"\n", map[string]bool{})
+		got := ""
+		if cf.HardHost != nil {
+			got = cf.HardHost.Host
+		}
+		if cf.Port != c.port || got != c.host {
+			t.Errorf("%q: port=%d host=%q, mau %d %q", c.src, cf.Port, got, c.port, c.host)
+		}
+	}
+}
+
 func TestPickEnvScanFiles(t *testing.T) {
 	files := map[string]bool{
 		"main.go": true, "app/ws/messaging.go": true, "pkg/database/setup.go": true,

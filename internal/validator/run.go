@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -256,7 +257,7 @@ func (v *Validator) probe(ctx context.Context, id, port, network, label string, 
 
 	if pr.err != nil {
 		full := containerLogs(id, 300)
-		if hint := portHint(full, port); hint != "" {
+		if hint := portHint(full, port); hint != "" && !strings.Contains(pr.err.Error(), "hanya listen di") {
 			pr.err = errors.New(pr.err.Error() + " " + hint)
 		}
 		pr.logs = tailLines(full, 40)
@@ -388,6 +389,10 @@ func bodyText(data []byte) string {
 	return s
 }
 
+// localGrace: berapa lama log "listen di localhost" harus bertahan (tanpa respons HTTP)
+// sebelum uji dihentikan lebih awal.
+var localGrace = 8 * time.Second
+
 // waitHTTP mengirim GET ke target sampai ada respons, container mati, atau waktu habis.
 // Untuk respons 5xx, body (teks ringkas) ikut dikembalikan sebagai bahan diagnosis.
 func (v *Validator) waitHTTP(ctx context.Context, name, target string, tick func(time.Duration)) (status int, body string, err error) {
@@ -399,6 +404,7 @@ func (v *Validator) waitHTTP(ctx context.Context, name, target string, tick func
 	start := time.Now()
 	deadline := start.Add(v.cfg.RunWait)
 	lastTick := time.Time{}
+	lastLogCheck, localSince := time.Time{}, time.Time{}
 	for {
 		if state, code := containerState(name); state == "exited" || state == "dead" {
 			if code == 0 {
@@ -407,7 +413,8 @@ func (v *Validator) waitHTTP(ctx context.Context, name, target string, tick func
 			return 0, "", fmt.Errorf("Container berhenti dengan exit code %d sebelum sempat merespons. Lihat log aplikasi di bawah.", code)
 		}
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-		if resp, err := client.Do(req); err == nil {
+		resp, reqErr := client.Do(req)
+		if reqErr == nil {
 			if resp.StatusCode >= 500 {
 				data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 				body = bodyText(data)
@@ -417,6 +424,23 @@ func (v *Validator) waitHTTP(ctx context.Context, name, target string, tick func
 		}
 		if ctx.Err() != nil {
 			return 0, "", ctx.Err()
+		}
+		// Server yang menulis "listen di localhost:PORT" di log tidak akan pernah terjangkau:
+		// hentikan lebih awal daripada menunggu RunWait habis. Hanya bila koneksi langsung
+		// ditolak/diputus (bukan timeout), karena server yang lambat merespons bisa saja hidup.
+		var ne net.Error
+		timedOut := errors.As(reqErr, &ne) && ne.Timeout()
+		if timedOut {
+			localSince = time.Time{}
+		} else if time.Since(lastLogCheck) >= 2*time.Second {
+			lastLogCheck = time.Now()
+			if addr := localOnlyListen(containerLogs(name, 200)); addr == "" {
+				localSince = time.Time{}
+			} else if localSince.IsZero() {
+				localSince = time.Now()
+			} else if time.Since(localSince) >= localGrace {
+				return 0, "", fmt.Errorf("Aplikasi %s (terlihat di log); uji dihentikan lebih awal.", localHint(addr))
+			}
 		}
 		if time.Now().After(deadline) {
 			return 0, "", fmt.Errorf("Aplikasi tidak merespons dalam %s. Pastikan aplikasi listen di 0.0.0.0 (bukan localhost) pada port yang di-EXPOSE.", v.cfg.RunWait)
@@ -689,7 +713,10 @@ func containerLogs(name string, n int) string {
 }
 
 var (
-	listenLineRe = regexp.MustCompile(`(?i)listen|serving|running on|started on|server (?:is )?(?:up|running|started)|bound to|on port`)
+	// Alamat lokal berbentuk URL dihitung sebagai baris listen dalam bahasa apa pun
+	// ("Server berjalan pada http://localhost:5000").
+	listenLineRe = regexp.MustCompile(`(?i)listen|serving|running on|started on|server (?:is )?(?:up|running|started)|bound to|on port|https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::\])`)
+	allIfaceRe   = regexp.MustCompile(`(?i)0\.0\.0\.0:\d|\[::\]:\d|\bNetwork:\s|bound on host 0\.0\.0\.0`)
 	portInLineRe = regexp.MustCompile(`(?i)(?:port\s*[:=]?\s*|(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::\]|\]|\s|^|//)?:)(\d{2,5})\b`)
 )
 
@@ -705,13 +732,46 @@ func portHint(logs, expected string) string {
 			if n, _ := strconv.Atoi(p); n < 80 || n > 65535 {
 				continue
 			}
+			local := m[1] == "localhost" || m[1] == "127.0.0.1"
 			if p != expected {
-				return fmt.Sprintf("Log aplikasi menunjukkan aplikasi listen di port %s, sedangkan yang di-EXPOSE dan diuji adalah port %s. Samakan EXPOSE (dan env PORT) dengan port aplikasi.", p, expected)
+				hint := fmt.Sprintf("Log aplikasi menunjukkan aplikasi listen di port %s, sedangkan yang di-EXPOSE dan diuji adalah port %s. Samakan EXPOSE (dan env PORT) dengan port aplikasi.", p, expected)
+				if local {
+					hint += " Selain itu " + localHint(m[1]+":"+p)
+				}
+				return hint
 			}
-			if m[1] == "localhost" || m[1] == "127.0.0.1" {
-				return fmt.Sprintf("Aplikasi hanya listen di %s:%s, sehingga tidak bisa diakses dari luar container. Ubah host-nya menjadi 0.0.0.0.", m[1], p)
+			if local {
+				return "Aplikasi " + localHint(m[1]+":"+p)
 			}
 			return ""
+		}
+	}
+	return ""
+}
+
+func localHint(addr string) string {
+	return fmt.Sprintf("hanya listen di %s, sehingga tidak bisa diakses dari luar container. Ubah host-nya menjadi 0.0.0.0 (jika host tertulis langsung di kode, env HOST tidak berpengaruh: ubah baris kodenya saat build).", addr)
+}
+
+// localOnlyListen mengembalikan alamat "localhost:PORT" jika log menunjukkan server hanya
+// listen di loopback container. Dipakai untuk menghentikan uji lebih awal.
+func localOnlyListen(logs string) string {
+	// Dev server seperti Vite/Next menampilkan "Local: http://localhost:…" sekaligus alamat jaringan.
+	if allIfaceRe.MatchString(logs) {
+		return ""
+	}
+	for _, line := range strings.Split(logs, "\n") {
+		if !listenLineRe.MatchString(line) {
+			continue
+		}
+		for _, m := range portInLineRe.FindAllStringSubmatch(line, -1) {
+			if n, _ := strconv.Atoi(m[2]); n < 80 || n > 65535 {
+				continue
+			}
+			if m[1] == "localhost" || m[1] == "127.0.0.1" {
+				return m[1] + ":" + m[2]
+			}
+			break
 		}
 	}
 	return ""
